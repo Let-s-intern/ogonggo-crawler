@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import re
 
+from app.selector.schema import SelectorSet
+
 # 이름 있는 styled-components 클래스: `.Name-sc-ece8b094-2`, 앞에 점이 없는 잘못 적힌 것도 받는다
 _STYLED_DOT = re.compile(r"\.([A-Za-z][\w-]*?)-sc-[0-9a-f]{6,8}-\d+")
 _STYLED_BARE = re.compile(r"(?:^|(?<=[\s>+~,]))([A-Za-z][\w-]*?)-sc-[0-9a-f]{6,8}-\d+")
@@ -83,3 +85,8 @@ def stabilize_selectors(data: dict[str, dict[str, str]]) -> dict[str, dict[str, 
                 # 이름 없는 span 하나만 남으면 아무 span 이나 잡힌다. 요약 칸의 값 span 으로 둔다
                 result[section][name] = GREETING_SUMMARY_VALUE if new == "span" else new
     return result
+
+
+def stabilize_set(selectors: SelectorSet) -> SelectorSet:
+    """`SelectorSet` 판. 모델이 만든 셀렉터를 저장 전에 안정화한다."""
+    return SelectorSet.model_validate(stabilize_selectors(selectors.model_dump()))
