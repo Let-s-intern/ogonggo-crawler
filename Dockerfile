@@ -23,7 +23,12 @@ RUN python -c "import tomllib, pathlib; deps = tomllib.loads(pathlib.Path('pypro
 
 # Chromium 과 그것이 필요로 하는 시스템 라이브러리. 이미지가 크게 무거워지는 단계라 따로
 # 둔다 (측정값은 .claude/tasks/todo/tasks-job-crawler-push11.md).
-RUN playwright install --with-deps chromium \
+#
+# libatomic1 은 `playwright install` 을 돌리는 node 자체가 필요로 한다. `--with-deps` 는 그 node 가
+# 뜬 뒤에야 의존성을 깔아서 여기 넣지 못한다. 없으면 exit 127 로 빌드가 멈춘다 (2026-11-22 부터)
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/*
 
 # app/db.py 가 migrations/ 를 app/ 의 형제 디렉터리로 찾는다. 배치를 그대로 유지한다.
