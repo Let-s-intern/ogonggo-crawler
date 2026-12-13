@@ -69,5 +69,18 @@
     {{ notice_box("파일 저장소가 아직 설정되지 않았다. 운영 설정의 파일 저장소에서 버킷과 키를
        채우면 여기서 파일을 골라 올릴 수 있다. 그때까지는 위 칸에 주소를 붙여넣는다") }}
     {% endif %}
+    {% if row.merge_into %}
+    <p>{{ badge("표기만 다른 회사 있음", "warn") }}</p>
+    {% endif %}
+    {# 같은 회사를 다르게 적은 이름을 잇는다. 이름은 별칭으로 남는다 (`app/companies.py::merge`) #}
+    <form hx-post="/ui/companies/merge" hx-target="closest tr" hx-swap="outerHTML"
+          hx-confirm="{{ row.name }} 을(를) 적은 회사에 합칠까? 되돌릴 수 없다"
+          hx-disabled-elt="find button" class="mt-2 font-normal">
+      <input type="hidden" name="name" value="{{ row.name }}">
+      <input name="into" type="text" required value="{{ row.merge_into }}"
+             aria-label="{{ row.name }} 을 합칠 회사" placeholder="합칠 회사명" class="w-40">
+      <button type="submit">합치기</button>
+      {{ wait("합치는 중") }}
+    </form>
   </td>
 </tr>

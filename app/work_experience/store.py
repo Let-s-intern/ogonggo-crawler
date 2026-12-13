@@ -181,8 +181,9 @@ def register_companies(conn: sqlite3.Connection) -> None:
 
 def logo_url(conn: sqlite3.Connection, company: str) -> str | None:
     """참여기업에 등록한 로고. 없으면 None 이다. 읽기 전용이다."""
-    found = companies.read(conn, company) if company.strip() else None
-    return found.logo_url if found is not None and found.logo_url else None
+    if not company.strip():
+        return None
+    return companies.logo_of(conn, source.main_company(company))
 
 
 def listing(conn: sqlite3.Connection, limit: int = 300) -> list[sqlite3.Row]:

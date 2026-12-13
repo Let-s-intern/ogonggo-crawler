@@ -219,7 +219,7 @@ def _panel(
         (card.item.crawler_id,),
     ).fetchone()
     company = str(row["default_company"] or "").strip() if row else ""
-    saved = companies.read(conn, company) if company else None
+    logo_url = companies.logo_of(conn, company) if company else None
     return render(
         request,
         "fragments/site_panel.html",
@@ -237,7 +237,7 @@ def _panel(
         list_complete=bool(row["list_complete"]) if row else False,
         sightings=_sighting_counts(conn, workflow_id),
         list_message=list_message,
-        logo_url=saved.logo_url if saved else None,
+        logo_url=logo_url,
         logo_message=logo_message,
         logo_error=logo_error,
         storage_ready=store.read_config(conn).configured,

@@ -354,7 +354,7 @@ async def test_미래내일_일경험_채용공고로_등록하고_두_번_보�
     assert notice.startswith("■ 미래내일 일경험 인턴형\n- 일경험 기간: ")
     assert "- 사전직무교육: 2026-11-26 ~ " in notice and "(서울현대교육재단)" in notice
     assert "- 운영기관: 충주상공회의소 (이*미, 043-843-7003)" in notice
-    assert json.loads(seen[2].content)["companyName"] == "목포문화방송 주식회사"
+    assert json.loads(seen[2].content)["companyName"] == "목포문화방송"
     rows = conn.execute("SELECT spring_job_id FROM work_experiences ORDER BY id").fetchall()
     assert [row[0] for row in rows] == [101, 102, 103]
 

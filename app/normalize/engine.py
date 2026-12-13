@@ -36,9 +36,9 @@ NULL 이다 — 크롤러 이름으로 대신 채우지 않는다.
 칸이 하나였을 때는 둘을 합쳐 넣고 어느 쪽을 썼는지 `company_source` 에 적었다. 칸 이름이
 출처를 말하게 된 뒤로 그 열은 할 말이 없다 (`migrations/0018_parent_company.sql`).
 
-`company_name` 에는 다른 필드와 똑같이 규칙이 적용된다. "삼성전기(주)" 를 "삼성전기" 로 맞추는
-것은 `mapping` 규칙의 일이다. `parent_company_name` 에는 규칙을 태우지 않는다 — 사이트가 준 원문이
-아니라 운영자가 크롤러에 적어 둔 값을 그대로 옮기는 칸이다.
+`company_name` 에는 다른 필드와 똑같이 규칙이 적용된다. `parent_company_name` 에는 규칙을 태우지
+않는다. 두 칸 모두 마지막에 `companies.resolve` 를 지나 표기만 다른 같은 회사가 한 이름이 된다
+(2026-12-13, LC-3733).
 
 ## 처음 보는 회사는 행이 생긴다
 
@@ -451,7 +451,7 @@ def settle_company(
     | 사이트 | 회사명 |
     |---|---|
     | 회사가 하나 (기본) | 비운다. 공고에서 읽은 이름은 쓰지 않는다 |
-    | 그룹 채용 (`has_affiliates`) | 공고에서 읽은 계열사. 있는 계열사와 표기만 다르면 그 이름 |
+    | 그룹 채용 (`has_affiliates`) | 공고에서 읽은 계열사 |
     | 사이트 이름이 없다 (주소로 직접 넣은 공고) | 공고에서 읽은 그대로 |
 
     비운 회사명은 모회사 칸의 사이트 이름이 대신한다 — 오공고에도 그 이름이 회사명으로 간다
@@ -463,7 +463,7 @@ def settle_company(
         return None
     if not company_name or not company_name.strip():
         return None
-    return companies.canonical(conn, company_name, parent)
+    return company_name
 
 
 # 대표 이미지 칸과, 수집이 상세 페이지에서 읽은 `og:image` 의 원본 키 (0035)
@@ -500,9 +500,9 @@ def logo_image(
     for name in (fields.get("company_name"), fields.get(PARENT_COMPANY)):
         if not name or not name.strip():
             continue
-        company = companies.read(conn, name)
-        if company is not None and company.logo_url:
-            return company.logo_url
+        logo = companies.logo_of(conn, name)
+        if logo:
+            return logo
     return _raw_text(raw, SITE_ICON)
 
 
@@ -679,6 +679,11 @@ def normalized_values(
     # 대표 이미지는 공고 페이지의 og:image 다. 사람이 고친 값은 그 위에 덮인다
     fields[COVER_IMAGE] = cover_image(data)
     overridden = apply_overrides(fields, read_overrides(conn, raw_job_id, part.number))
+    # 회사명은 누가 적었든 대표 이름 하나로 나간다 (LC-3733). 사람 보정도 같다
+    for name in ("company_name", PARENT_COMPANY):
+        value = overridden.get(name)
+        if value:
+            overridden[name] = companies.resolve(conn, value)
     # 로고는 공고가 아니라 회사 표에 있어 규칙이 만들 수 없다. 사람이 고친 회사명으로 찾는다
     overridden[LOGO] = logo_image(conn, overridden, data)
     return source_url, settle_fields(overridden)

@@ -56,7 +56,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
-from app import db
+from app import companies, db
 from app.config import Settings
 from app.crawler.collect import API, COLLECT_MODES, open_collectors
 from app.crawler.empty_list import empty_notice
@@ -986,7 +986,7 @@ async def create_crawler(
 
     name = payload.name.strip() or urlsplit(payload.list_url).netloc
     # 안 적었으면 NULL 이다. 빈 문자열로 넣으면 "회사명이 있다" 와 구분되지 않는다
-    default_company = payload.default_company.strip() or None
+    default_company = _company_name(conn, payload.default_company)
     # 판정이 찾아낸 상세 주소도 저장한다. 나중에 AI 수정이 상세 셀렉터를 고치려면 볼 페이지가
     # 있어야 하고, 그 주소는 이미 열어서 확인한 것이다
     detail_url = sample_detail_url or None
@@ -1132,6 +1132,19 @@ async def _fill_detail(
             f"상세 URL 을 판정이 찾아 그 페이지로 상세 셀렉터를 만들었다: {detail_url}",
         ],
     )
+
+
+def _company_name(conn: sqlite3.Connection, typed: str) -> str | None:
+    """사이트에 적을 회사명. 이미 있는 회사면 그 이름이고, 처음이면 회사 행을 만든다 (LC-3733).
+
+    행을 바로 만드는 것은 공고가 정규화되기 전에 등록한 다음 사이트도 같은 이름을 쓰게 하기
+    위해서다.
+    """
+    name = companies.resolve(conn, typed)
+    if not name:
+        return None
+    companies.ensure(conn, name)
+    return name
 
 
 def _added(first: Usage, second: Usage) -> Usage:
@@ -1344,7 +1357,7 @@ def update_company(
     if row is None:
         raise HTTPException(status_code=404, detail={"message": f"크롤러 {crawler_id} 가 없다"})
 
-    default_company = payload.default_company.strip() or None
+    default_company = _company_name(conn, payload.default_company)
     conn.execute(
         "UPDATE crawlers SET default_company = ? WHERE id = ?", (default_company, crawler_id)
     )

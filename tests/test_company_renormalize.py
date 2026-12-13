@@ -122,7 +122,7 @@ async def test_the_subsidiary_column_does_not_move_when_the_operator_value_chang
     renormalize(conn, BackfillProgress())
 
     after = rows_by_workflow(conn, PARSED_WORKFLOW)
-    assert [row["company_name"] for row in after] == ["삼성SDS", "삼성전기(주)"]
+    assert [row["company_name"] for row in after] == ["삼성SDS", "삼성전기"]
     assert [row["parent_company_name"] for row in after] == ["엉뚱한 회사", "엉뚱한 회사"]
 
 
