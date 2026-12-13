@@ -48,7 +48,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
-from app import job_roles
+from app import companies, job_roles
 from app.config import Settings, get_settings
 from app.deliver import settings as deliver_store
 from app.deliver.spring import API_KEY_HEADER, JOBS_PATH, TIMEOUT_SECONDS
@@ -158,7 +158,10 @@ async def deliver_pending(
 def payload(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
     """오공고 AI 서버 채용공고 요청 본문. 칸 이름은 오공고 `Job` 엔티티 그대로다."""
     fill = store.fill_of(row) or ProgramFill()
-    company = source.main_company(str(row["company"] or "")) or str(row["operator"] or "").strip()
+    company = companies.resolve(
+        conn,
+        source.main_company(str(row["company"] or "")) or str(row["operator"] or "").strip(),
+    )
     job_field, job_role = job_roles.enum_names(fill.job_field or None, fill.job_role or None)
     region = region_name(str(row["region_label"] or ""))
     start = row["recruitment_start_date"]

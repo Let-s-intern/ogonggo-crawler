@@ -10,7 +10,7 @@
 길을 따로 두면 같은 회사를 가리키는 방법이 둘이 되고, 화면과 정규화가 서로 다른 쪽을 쓴다.
 
 `삼성전기` 와 `삼성전기(주)` 는 DB 가 다른 이름으로 본다. 그 둘을 같은 이름으로 만드는 것은
-`company_name` 에 걸린 mapping 규칙의 일이고, 이 모듈은 정규화가 확정한 이름을 그대로 받는다.
+`resolve` 다 (LC-3733). 글자가 다른 이름은 `company_aliases` 가 잇는다.
 
 ## 행은 정규화가 만든다
 
@@ -20,6 +20,8 @@
 붙지 않는다 (`.claude/tasks/todo/prd-fields-and-logo.md` 4장).
 
 ## 지우는 함수가 없다
+
+합치기(`merge`)가 합쳐진 쪽 행을 지우는 것만 예외다.
 
 공고가 다 사라진 회사도 행이 남는다. 지우는 것은 운영자가 한다 —
 `.claude/tasks/todo/prd-fields-and-logo.md` 4장의 결정이다. 자동으로 지우면 목록이 잠깐 빈
@@ -64,10 +66,10 @@ def ensure(conn: sqlite3.Connection, name: str, parent_name: str | None = None) 
     이미 있으면 한 글자도 고치지 않는다. 정규화는 공고를 넣을 때마다 이 함수를 부르므로,
     있는 행을 덮게 두면 운영자가 화면에서 고친 모회사 이름이 다음 수집에 도로 덮인다.
     """
-    cleaned = name.strip()
+    cleaned = resolve(conn, name)
     if not cleaned:
         raise CompanyNameError("회사명이 비어 있다")
-    parent = (parent_name or "").strip()
+    parent = resolve(conn, parent_name or "")
     cursor = conn.execute(
         """
         INSERT INTO companies (name, parent_name) VALUES (?, ?)
@@ -98,8 +100,8 @@ def register(
     둘 다 비어 있으면 아무것도 만들지 않고 None 이다. 이름 없는 회사 행은 어느 공고와도
     이어지지 않는다.
     """
-    subsidiary = (company_name or "").strip()
-    parent = (parent_company_name or "").strip()
+    subsidiary = resolve(conn, company_name or "")
+    parent = resolve(conn, parent_company_name or "")
     name = subsidiary or parent
     if not name:
         return None
@@ -124,33 +126,130 @@ def name_key(name: str) -> str:
     return "".join(char for char in text if char.isalnum())
 
 
-def canonical(conn: sqlite3.Connection, name: str, parent_name: str) -> str:
-    """그 사이트의 계열사 중 표기만 다른 이름이 있으면 하나로 모은다. 없으면 받은 이름이다.
+def resolve(conn: sqlite3.Connection, name: str) -> str:
+    """입력된 이름의 대표 이름. 오공고로 나가는 회사명은 모두 이 함수를 지난다 (LC-3733).
 
-    2026-09-30 결정. 공고에서 읽은 계열사 이름은 수집할 때마다 조금씩 달라(`삼성전기`,
-    `삼성전기(주)`) 같은 회사가 여러 행으로 쌓였다. 견주는 것은 같은 모회사 아래 회사와 모회사
-    자신뿐이다 — 다른 사이트의 이름이 비슷한 회사와 섞지 않는다.
+    2026-12-13 결정. 같은 회사가 `클래스101`·`(주)클래스101`, `이삼오구`·`(주)이삼오구` 처럼 갈려
+    나갔다. 사이트 등록·공고 직접 입력·사람 보정·계열사 판독이 저마다 손으로 친 글자였다.
 
-    법인 표기가 없는 이름이 먼저이고, 그다음은 먼저 등록된 이름이다. `삼성전기(주)` 가 먼저
-    있어도 mapping 규칙이 `삼성전기` 로 맞춰 보내면 `삼성전기` 다 — 규칙이 정한 이름을 옛 행이
-    되돌리지 않는다. 글자 자체가 다른 이름(`채널톡` 과 `채널코퍼레이션`)은 여기서 잡지 못한다.
-    읽기 전용이다.
+    1. 운영자가 합친 이름(`company_aliases`)이면 합친 회사다
+    2. 법인 표기·띄어쓰기·대소문자·기호만 다른 회사 행이 있으면 그 이름이다. 먼저 등록된 것이 이긴다
+    3. 없으면 받은 이름이다
+
+    어느 쪽이든 법인 표기는 뗀다. 읽기 전용이다.
     """
     cleaned = name.strip()
     key = name_key(cleaned)
     if not key:
         return cleaned
-    rows = conn.execute(
-        "SELECT name FROM companies WHERE parent_name = ? OR name = ? ORDER BY id",
-        (parent_name, parent_name),
-    ).fetchall()
-    same = [str(row["name"]) for row in rows if name_key(str(row["name"])) == key]
-    candidates = [*same, cleaned]
-    return next((one for one in candidates if not _has_legal_form(one)), candidates[0])
+    alias = conn.execute("SELECT name FROM company_aliases WHERE alias_key = ?", (key,)).fetchone()
+    if alias is not None:
+        return str(alias["name"])
+    return _pick(_same_key(conn, key), cleaned)
+
+
+def _pick(same: list[str], typed: str) -> str:
+    """같은 회사 행 중 대표 이름. 법인 표기가 없는 것이 먼저이고 그다음은 먼저 등록된 것이다."""
+    plain = next((one for one in same if not _has_legal_form(one)), None)
+    return plain or _strip_legal_form(same[0] if same else typed)
+
+
+def _same_key(conn: sqlite3.Connection, key: str) -> list[str]:
+    """견주는 값이 같은 회사 행의 이름. 먼저 등록된 순이다."""
+    rows = conn.execute("SELECT name FROM companies ORDER BY id").fetchall()
+    return [str(row["name"]) for row in rows if name_key(str(row["name"])) == key]
 
 
 def _has_legal_form(name: str) -> bool:
     return any(form in name for form in _LEGAL_FORMS)
+
+
+def _strip_legal_form(name: str) -> str:
+    text = name
+    for form in _LEGAL_FORMS:
+        text = text.replace(form, " ")
+    return " ".join(text.split()) or name
+
+
+def logo_of(conn: sqlite3.Connection, name: str) -> str | None:
+    """그 회사의 로고. 표기만 다른 옛 행에 올려 둔 로고도 찾는다. 없으면 None 이다.
+
+    읽기 전용이다.
+    """
+    wanted = resolve(conn, name)
+    key = name_key(wanted)
+    if not key:
+        return None
+    for one in (wanted, *_same_key(conn, key)):
+        found = read(conn, one)
+        if found is not None and found.logo_url:
+            return found.logo_url
+    return None
+
+
+def merge(conn: sqlite3.Connection, source: str, target: str) -> str:
+    """`source` 를 `target` 회사에 합친다. 합친 회사의 이름을 돌려준다.
+
+    `source` 는 별칭으로 남아 그 뒤에 들어오는 같은 이름도 `target` 이 된다. 회사 행을 지우는 길은
+    이것 하나다 — 남겨 두면 공고 0건인 같은 회사가 목록에 둘로 보인다. 로고는 `target` 에 없을 때
+    옮긴다. 사이트의 회사 이름과 계열사의 모회사 이름도 함께 바꾼다. 공고를 다시 정규화하는 것은
+    부른 쪽의 일이다.
+    """
+    old = read(conn, source)
+    if old is None:
+        raise CompanyNotFoundError(f"회사 행이 없다: {source.strip()!r}")
+    wanted = target.strip()
+    if not name_key(wanted):
+        raise CompanyNameError("합칠 회사명이 비어 있다")
+    new = read(conn, wanted)
+    into = new.name if new is not None else resolve(conn, wanted)
+    if into == old.name and name_key(wanted) != name_key(old.name):
+        # 전에 이 회사에 합친 이름으로 거꾸로 합친다. 별칭을 풀고 적은 이름을 쓴다
+        into = _strip_legal_form(wanted)
+    if into == old.name:
+        raise CompanyNameError("같은 회사다")
+    conn.execute(
+        "INSERT OR IGNORE INTO companies (name, parent_name) VALUES (?, ?)",
+        (into, None if old.parent_name == into else old.parent_name),
+    )
+    conn.execute("UPDATE company_aliases SET name = ? WHERE name = ?", (into, old.name))
+    # 합친 쪽을 가리키던 옛 별칭이 있으면 되돌아가지 않게 지운다
+    conn.execute("DELETE FROM company_aliases WHERE alias_key = ?", (name_key(into),))
+    conn.execute(
+        """
+        INSERT INTO company_aliases (alias_key, alias, name) VALUES (?, ?, ?)
+        ON CONFLICT (alias_key) DO UPDATE SET alias = excluded.alias, name = excluded.name
+        """,
+        (name_key(old.name), old.name, into),
+    )
+    if old.logo_url:
+        conn.execute(
+            "UPDATE companies SET logo_url = ? WHERE name = ? AND coalesce(logo_url, '') = ''",
+            (old.logo_url, into),
+        )
+    conn.execute("UPDATE companies SET parent_name = ? WHERE parent_name = ?", (into, old.name))
+    conn.execute("UPDATE companies SET parent_name = NULL WHERE parent_name = name")
+    conn.execute(
+        "UPDATE crawlers SET default_company = ? WHERE default_company = ?", (into, old.name)
+    )
+    conn.execute("DELETE FROM companies WHERE name = ?", (old.name,))
+    return into
+
+
+def lookalikes(conn: sqlite3.Connection) -> dict[str, str]:
+    """대표 이름이 자기와 다른 회사 행. 이름 → 합칠 대상 이름이다. 읽기 전용이다.
+
+    `resolve` 를 행마다 부르면 행 수의 제곱만큼 견주므로 한 번에 묶는다.
+    """
+    groups: dict[str, list[str]] = {}
+    for row in conn.execute("SELECT name FROM companies ORDER BY id"):
+        groups.setdefault(name_key(str(row["name"])), []).append(str(row["name"]))
+    found: dict[str, str] = {}
+    for key, names in groups.items():
+        into = _pick(names, names[0])
+        if key and len(names) > 1:
+            found.update({name: into for name in names if name != into})
+    return found
 
 
 def list_all(conn: sqlite3.Connection) -> list[Company]:

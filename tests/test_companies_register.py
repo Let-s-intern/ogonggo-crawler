@@ -149,7 +149,7 @@ async def test_a_run_registers_each_affiliate_once(tmp_path: pathlib.Path) -> No
 
         assert names(conn) == [
             ("삼성SDS", "삼성전자", None),
-            ("삼성전기(주)", "삼성전자", None),
+            ("삼성전기", "삼성전자", None),
             ("삼성전자", None, None),
         ]
     finally:
@@ -257,7 +257,7 @@ def test_renormalizing_after_a_rename_rule_registers_the_new_name(
     renormalize(conn, BackfillProgress())
 
     assert ("삼성전기", "삼성전자", None) in names(conn)
-    assert ("삼성전기(주)", "삼성전자", None) in names(conn)
+    assert ("삼성전기", "삼성전자", None) in names(conn)
 
 
 def test_renormalizing_twice_keeps_the_operator_s_logo(conn: sqlite3.Connection) -> None:

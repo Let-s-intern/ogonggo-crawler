@@ -81,7 +81,7 @@ def test_그룹_채용_사이트는_계열사가_회사명이고_표기만_다�
     ]
 
 
-def test_법인_표기가_붙은_이름이_먼저_있어도_표기_없는_이름으로_모은다(
+def test_법인_표기가_붙어_들어와도_표기_없는_이름으로_모은다(
     conn: sqlite3.Connection,
 ) -> None:
     first = add_job(conn, 2, "삼성전기(주)")
@@ -89,7 +89,7 @@ def test_법인_표기가_붙은_이름이_먼저_있어도_표기_없는_이름
     third = add_job(conn, 2, "㈜삼성전기")
 
     assert [row["company_name"] for row in (first, second, third)] == [
-        "삼성전기(주)",
+        "삼성전기",
         "삼성전기",
         "삼성전기",
     ]
@@ -103,7 +103,7 @@ def test_그룹_사이트에서_계열사를_못_읽으면_그룹_이름이_회�
     assert (body["companyName"], body["parentCompanyName"]) == ("삼성", None)
 
 
-def test_다른_사이트의_비슷한_이름과는_섞지_않는다(conn: sqlite3.Connection) -> None:
-    companies.ensure(conn, "삼성전기(주)", "다른 그룹")
+def test_다른_사이트에서_먼저_등록한_같은_회사도_한_이름이다(conn: sqlite3.Connection) -> None:
+    companies.ensure(conn, "삼성 전기", "다른 그룹")
 
-    assert companies.canonical(conn, "삼성전기", "삼성") == "삼성전기"
+    assert companies.resolve(conn, "삼성전기(주)") == "삼성 전기"

@@ -97,7 +97,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
-from app import job_roles, regions
+from app import companies, job_roles, regions
 from app.classify.schema import VALUE_LABELS
 from app.config import Settings, get_settings
 from app.crawler import target_fields
@@ -232,6 +232,18 @@ def payload(job: Mapping[str, Any] | sqlite3.Row) -> dict[str, Any]:
     if body["recruitmentType"] == "ALWAYS_OPEN":
         # 오공고는 상시 채용에 종료 일시가 있으면 받지 않는다
         body["recruitmentEndAt"] = None
+    return body
+
+
+def with_company_names(conn: sqlite3.Connection, body: dict[str, Any]) -> dict[str, Any]:
+    """보내기 직전에 회사명을 대표 이름으로 맞춘다 (LC-3733).
+
+    정규화가 이미 맞추지만, 합치기 전에 정규화한 행과 옛 행은 옛 이름을 갖고 있다.
+    """
+    name = companies.resolve(conn, body["companyName"] or "")
+    parent = companies.resolve(conn, body["parentCompanyName"] or "")
+    body["companyName"] = name or None
+    body["parentCompanyName"] = parent if parent and parent != name else None
     return body
 
 
@@ -921,7 +933,7 @@ async def _deliver_one(
 ) -> None:
     """한 건을 등록한다. `replace` 면 이미 오공고에 있는 공고를 지금 값으로 교체한다."""
     source_url = str(row["source_url"])
-    body = payload(row)
+    body = with_company_names(conn, payload(row))
     lacking = missing(body)
     if lacking:
         _fail(conn, source_url, f"필수 칸이 비었거나 목록 밖 값이다: {', '.join(lacking)}", result)

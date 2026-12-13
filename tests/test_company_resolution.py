@@ -108,7 +108,7 @@ async def test_two_affiliates_on_one_site_get_different_subsidiaries(
     try:
         await run_workflow(conn, 1, fetcher=stub_fetcher(), limit=2)
 
-        assert companies(conn) == [("삼성전자", "삼성SDS"), ("삼성전자", "삼성전기(주)")]
+        assert companies(conn) == [("삼성전자", "삼성SDS"), ("삼성전자", "삼성전기")]
     finally:
         conn.close()
 

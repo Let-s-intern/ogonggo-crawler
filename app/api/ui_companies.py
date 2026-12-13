@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Annotated
 from uuid import uuid4
 
@@ -55,6 +55,8 @@ class CompanyRow:
     parent_name: str | None
     logo_url: str | None
     job_count: int
+    # 표기만 다른 같은 회사가 있으면 그 이름. 합치기 칸에 미리 적는다
+    merge_into: str = ""
 
 
 # 공고 많은 순, 같으면 이름 순. `LEFT JOIN` 이라 공고가 하나도 없는 회사도 0건으로 남는다 —
@@ -116,12 +118,14 @@ def rows(
     conditions = [_IS_PARENT_GROUP if parent_only else f"NOT {_IS_PARENT_GROUP}"]
     if no_logo:
         conditions.append(_NO_LOGO)
-    return _select(
+    found = _select(
         conn,
         "WHERE " + " AND ".join(conditions),
         "HAVING job_count >= ?" if threshold else "",
         (threshold,) if threshold else (),
     )
+    same = companies.lookalikes(conn)
+    return [replace(row, merge_into=same.get(row.name, "")) for row in found]
 
 
 def read_row(conn: sqlite3.Connection, name: str) -> CompanyRow | None:
@@ -182,7 +186,7 @@ def company_list_fragment(
     )
 
 
-def refresh_postings(conn: sqlite3.Connection, name: str) -> str:
+def refresh_postings(conn: sqlite3.Connection, name: str, *, what: str = "로고") -> str:
     """그 회사가 자회사나 모회사로 적힌 공고를 다시 정규화한다. 알림 뒤에 붙일 문장을 돌려준다.
 
     공고 로고는 정규화 때 정해 저장한다. 등록한 로고가 있으면 그 회사 공고 전부가 그 로고를
@@ -206,7 +210,7 @@ def refresh_postings(conn: sqlite3.Connection, name: str) -> str:
         rules = load_rules(conn)
     except NormalizeError as exc:
         logger.warning("로고를 적었지만 정규화 규칙을 읽지 못했다: %s", exc)
-        return f". 정규화 규칙을 읽지 못해 공고 {len(raw_job_ids)}건의 로고는 그대로다"
+        return f". 정규화 규칙을 읽지 못해 공고 {len(raw_job_ids)}건의 {what} 값은 그대로다"
     failed = 0
     for raw_job_id in raw_job_ids:
         try:
@@ -216,7 +220,8 @@ def refresh_postings(conn: sqlite3.Connection, name: str) -> str:
                 "로고를 바꾸려 다시 정규화하다 실패했다 raw_jobs %s: %s", raw_job_id, exc
             )
             failed += 1
-    note = f". 공고 {len(raw_job_ids) - failed}건을 다시 정규화해 로고를 바꿨다"
+    particle = "을" if what == "회사명" else "를"
+    note = f". 공고 {len(raw_job_ids) - failed}건을 다시 정규화해 {what}{particle} 바꿨다"
     if failed:
         note += f" — {failed}건은 정규화에 실패해 그대로다"
     return note
@@ -318,6 +323,34 @@ def _row(
     )
 
 
+@router.post("/ui/companies/merge", response_class=HTMLResponse)
+def merge_fragment(
+    request: Request,
+    conn: Annotated[sqlite3.Connection, Depends(get_connection)],
+    name: Annotated[str, Form()],
+    into: Annotated[str, Form()] = "",
+) -> HTMLResponse:
+    """이 회사를 다른 회사에 합친다 (LC-3733). 글자가 다른 이름을 잇는다.
+
+    이름은 별칭으로 남아 다음 수집부터도 합친 회사로 간다. 이미 모은 공고는 다시 정규화한다.
+    이미 오공고로 보낸 공고의 회사명은 바뀌지 않는다.
+    """
+    row = read_row(conn, name)
+    if row is None:
+        return render_error(request, "not_found", f"회사 행이 없다: {name.strip()!r}")
+    try:
+        merged = companies.merge(conn, row.name, into)
+    except companies.CompanyNameError as exc:
+        return _row(request, conn, row, error=Refusal("invalid_input", str(exc), "합치지 않았다"))
+    refreshed = refresh_postings(conn, row.name, what="회사명")
+    conn.commit()
+    logger.info("회사를 합쳤다: %s -> %s", row.name, merged)
+    saved = read_row(conn, merged)
+    assert saved is not None  # 합치기가 방금 만든 행이다
+    message = f"{row.name} 을(를) {merged} 에 합쳤다{refreshed}"
+    return _row(request, conn, saved, message=message)
+
+
 # 올린 파일이 들어갈 자리. `_check/` 와 섞이지 않게 접두어를 둔다 (`app/storage/s3.py`)
 UPLOAD_PREFIX = "company_name/"
 
@@ -403,6 +436,7 @@ def is_uploaded_logo(conn: sqlite3.Connection, url: str) -> bool:
 
 def assign_logo(conn: sqlite3.Connection, company: str, public_url: str) -> None:
     """이미 올린 로고 주소를 그 회사 행에 적고 그 회사 공고를 다시 정규화한다."""
+    company = companies.resolve(conn, company)
     companies.ensure(conn, company)
     companies.set_logo_url(conn, company, public_url)
     refresh_postings(conn, company)
