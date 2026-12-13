@@ -8,6 +8,7 @@ python -m app.cli spring backfill-source-html [--after-job-id 0]
 python -m app.cli gate backlog [--run] [--limit 50]
 python -m app.cli enrich backlog [--run] [--limit 30]
 python -m app.cli discard off-target [--run]
+python -m app.cli discard career-over [--run]
 python -m app.cli failures report [--bucket agent] [--limit 5]
 python -m app.cli failures try --report report.json --workflow-id 3 [--selectors new.json]
 """
@@ -63,6 +64,10 @@ def main(argv: list[str] | None = None) -> int:
         "off-target", help="분류가 직군을 대상 밖으로 정한 공고를 센다. --run 이면 폐기한다"
     )
     off.add_argument("--run", action="store_true", help="세기만 하지 않고 폐기한다")
+    career = discard_sub.add_parser(
+        "career-over", help="최소 경력이 대상보다 긴 공고를 센다. --run 이면 폐기한다"
+    )
+    career.add_argument("--run", action="store_true", help="세기만 하지 않고 폐기한다")
     check_parser = sub.add_parser(
         "source-check", help="상시 채용 마감 여부 확인 (app/source_check/)"
     )
@@ -98,6 +103,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.group == "enrich":
             return _enrich_backlog(conn, run=args.run, limit=args.limit)
         if args.group == "discard":
+            if args.action == "career-over":
+                return _discard_career_over(conn, run=args.run)
             return _discard_off_target(conn, run=args.run)
         if args.group == "source-check":
             return _source_check(conn, close=args.close, limit=args.limit)
@@ -177,6 +184,17 @@ def _enrich_backlog(conn: sqlite3.Connection, *, run: bool, limit: int) -> int:
     for error in progress.errors:
         print(error)
     return 1 if progress.failed else 0
+
+
+def _discard_career_over(conn: sqlite3.Connection, *, run: bool) -> int:
+    """쌓인 공고 중 최소 경력이 대상보다 긴 것을 폐기한다. 새 공고는 분류 끝에서 버린다."""
+    picked = discard.career_over_ids(conn)
+    print(f"최소 경력이 대상보다 긴 공고 {len(picked)}건")
+    if not run or not picked:
+        return 0
+    raw, normalized, _ = discard.discard(conn, picked, reason=discard.CAREER_OVER)
+    print(f"폐기: 수집 건 {raw}건, 정규화 행 {normalized}건")
+    return 0
 
 
 def _discard_off_target(conn: sqlite3.Connection, *, run: bool) -> int:

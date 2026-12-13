@@ -336,7 +336,7 @@ async def test_지금_보내기는_필수_칸만_본다(
     assert (automatic.sent, forced.sent) == (0, 1)
 
 
-async def test_임시로_정한_직군과_인턴부터_3년차까지만_보낸다(
+async def test_임시로_정한_직군과_최소_2년까지만_보낸다(
     conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """2026-10-06 결정. 연수는 원문에 있을 때만 차므로 비면 보낸다. 지금 보내기도 같다.
@@ -344,9 +344,9 @@ async def test_임시로_정한_직군과_인턴부터_3년차까지만_보낸�
     2026-10-12 오공고가 합친 직군의 직무(온라인MD, 데이터엔지니어 등)도 합친 직군으로 보낸다.
     """
     marketing = add_job(conn, 1, job_field="마케팅·광고", job_role="퍼포먼스마케팅")
-    md = add_job(conn, 2, job_field="기획·전략", job_role="온라인MD", experience_min_years="3")
+    md = add_job(conn, 2, job_field="기획·전략", job_role="온라인MD", experience_min_years="2")
     design = add_job(conn, 3, job_field="기획·전략", job_role="UXUI·프로덕트디자인")
-    add_job(conn, 4, job_field="영업", job_role="B2B영업", experience_min_years="5")
+    add_job(conn, 4, job_field="영업", job_role="B2B영업", experience_min_years="3")
     data = add_job(conn, 5, job_field="IT·개발", job_role="데이터엔지니어")
     seen = mock(lambda request: created(1), monkeypatch)
 
