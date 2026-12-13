@@ -21,7 +21,7 @@ from google.genai import errors as genai_errors
 from google.genai import types
 
 from app.config import Settings, get_settings
-from app.llm.base import ImageInput, LlmCallError, Provider, Usage, log_usage
+from app.llm.base import ImageInput, LlmCallError, Provider, Usage, is_transient, log_usage
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +78,11 @@ async def call_model(
         )
     except genai_errors.APIError as exc:
         # 운영자에게 보이는 문구에는 코드와 메시지만 옮긴다. 키는 헤더로만 나가므로 여기 없다.
-        raise LlmCallError("api_error", f"Gemini 호출 실패({exc.code}): {exc.message}") from exc
+        raise LlmCallError(
+            "api_error",
+            f"Gemini 호출 실패({exc.code}): {exc.message}",
+            retryable=is_transient(exc.code, str(exc.message)),
+        ) from exc
 
     latency_ms = int((time.monotonic() - started) * 1000)
     usage = _usage(model, response, latency_ms)

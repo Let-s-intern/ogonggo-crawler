@@ -34,9 +34,32 @@ class LlmCallError(RuntimeError):
     때문이고, `reason` 은 그대로 넘긴다.
     """
 
-    def __init__(self, reason: str, message: str) -> None:
+    def __init__(self, reason: str, message: str, *, retryable: bool = False) -> None:
         super().__init__(message)
         self.reason = reason
+        # 잠시 뒤 같은 요청을 다시 보내면 통할 수 있는 실패인가 (`is_transient`).
+        # 다시 보내기(`app/llm/retry.py`)와 다른 제공자로 넘기기가 이 값 하나만 본다
+        self.retryable = retryable
+
+
+# 429 가 속도 제한이 아니라 잔액·한도 소진일 때 메시지에 이런 낱말이 든다. 기다려도 풀리지
+# 않고 다른 제공자로 넘기면 돈이 나가는 곳이 조용히 바뀌므로, 이쪽은 다시 보내지 않는다
+_QUOTA_WORDS = ("quota", "billing", "credit", "insufficient", "balance", "exceeded your")
+
+
+def is_transient(status: object, message: str) -> bool:
+    """이 실패가 잠시 뒤 풀릴 만한 것인가.
+
+    상태 코드가 숫자가 아니면 응답이 오기 전에 끊긴 것(연결 실패·시간 초과)이라 풀릴 수 있다.
+    5xx 와 시간 초과 계열은 풀릴 수 있다. 429 는 속도 제한만 풀릴 수 있고 잔액·한도 소진은
+    아니다. 그 밖의 4xx(키·요청 모양 문제)는 다시 보내도 같은 답이 온다.
+    """
+    if not isinstance(status, int):
+        return True
+    if status == 429:
+        lowered = message.lower()
+        return not any(word in lowered for word in _QUOTA_WORDS)
+    return status in (408, 409, 425, 500, 502, 503, 504, 529)
 
 
 @dataclass(frozen=True)
@@ -160,6 +183,13 @@ class Provider:
         return model.startswith(self.schema_models)
 
 
+def is_truncated(finish_reason: str) -> bool:
+    """종료 사유가 "길이 상한에 닿아 멈췄다" 인가. Claude `max_tokens`, OpenAI 계열 `length`,
+    Gemini `MAX_TOKENS`(`FinishReason.MAX_TOKENS` 로 올 수도 있다)."""
+    reason = finish_reason.upper().rsplit(".", 1)[-1]
+    return reason in ("MAX_TOKENS", "LENGTH")
+
+
 def log_usage(
     log: logging.Logger,
     kind: str,
@@ -171,7 +201,20 @@ def log_usage(
 
     로거는 부르는 쪽이 넘긴다. 기록이 남는 이름이 `app.llm.base` 가 아니라 그 제공자의
     모듈 이름이어야, 로그만 보고도 어느 제공자가 답했는지 알 수 있다.
+
+    응답이 길이 상한에서 잘렸으면 경고를 더 남긴다. 잘린 응답은 깨진 JSON 으로 나타나 원인을
+    짐작하기 어렵다 (`app/llm/claude.py` 의 `MAX_TOKENS`). 제공자 셋의 종료 사유 이름이 달라서
+    네 곳에서 따로 보지 않고 모두가 지나는 여기서 한 번 본다.
     """
+    if is_truncated(finish_reason):
+        log.warning(
+            "%s 응답이 길이 상한에서 잘렸다 model=%s provider=%s output_tokens=%d finish_reason=%s",
+            kind,
+            usage.model,
+            usage.provider,
+            usage.output_tokens,
+            finish_reason,
+        )
     log.info(
         "%s model=%s provider=%s attempt=%d input_tokens=%d output_tokens=%d "
         "total_tokens=%d latency_ms=%d finish_reason=%s",

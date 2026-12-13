@@ -13,6 +13,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from app.config import Settings
 from app.llm import custom
 from app.llm.base import LlmCallError, Provider
@@ -20,6 +22,8 @@ from app.llm.claude import CLAUDE
 from app.llm.gemini import GEMINI
 from app.llm.log import CLASSIFY, IMAGE_READ, SELECTOR_GENERATE, SELECTOR_REPAIR
 from app.llm.openai_compat import GPT_PROVIDER, OLLAMA_PROVIDER, QWEN_PROVIDER, custom_entry
+from app.llm.retry import with_fallback, with_retry
+from app.llm.untrusted import guard
 
 PROVIDERS: dict[str, Provider] = {
     provider.name: provider
@@ -61,7 +65,37 @@ def for_feature(feature: str, settings: Settings) -> tuple[Provider, str]:
     name = getattr(settings, FEATURE_SETTING[feature])
     provider = named(name, settings)
     model = provider.model_of(settings)
-    return resolve(feature, name, model, settings), model
+    return guarded(feature, name, model, settings), model
+
+
+def guarded(feature: str, name: str, model: str, settings: Settings) -> Provider:
+    """`resolve` 가 고른 항목에 다시 보내기를 씌우고, 적어 둔 기능에는 폴백도 건다.
+
+    `resolve` 는 연결 테스트처럼 **한 번 불러서 결과를 그대로 보여 줘야 하는** 곳도 쓴다. 거기서
+    다시 보내면 실패가 늦게 나타나므로, 실제 기능이 쓰는 `for_feature` 만 이 함수를 지난다.
+    """
+    primary = resolve(feature, name, model, settings)
+    # 안쪽부터 쌓는다: 시스템 지시에 보안 규칙을 붙이고 → 다시 보내고 → 정해 둔 기능은 폴백.
+    # 폴백으로 넘어가는 호출도 같은 시스템 지시를 받아야 해서 폴백은 가장 바깥이다
+    call_model = with_retry(guard(primary.call_model, feature=feature), label=feature)
+
+    fallback_name = settings.llm_fallback_providers.get(feature, "").strip()
+    if fallback_name and fallback_name != name:
+        fallback = named(fallback_name, settings)
+        fallback_model = fallback.model_of(settings)
+        # 넘어간 호출도 같은 보안 규칙을 받아야 한다. 폴백만 맨몸으로 나가면 장애 때만 뚫린다
+        fallback = replace(fallback, call_model=guard(fallback.call_model, feature=feature))
+        # 장애가 난 날에야 못 쓰는 조합인 줄 알게 되지 않도록, 지금 같은 검사를 한다
+        resolve(feature, fallback_name, fallback_model, settings)
+        call_model = with_fallback(
+            call_model,
+            feature=feature,
+            primary_name=name,
+            fallback=fallback,
+            fallback_model=fallback_model,
+            settings=settings,
+        )
+    return replace(primary, call_model=call_model)
 
 
 def resolve(feature: str, name: str, model: str, settings: Settings | None = None) -> Provider:
