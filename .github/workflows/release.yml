@@ -130,6 +130,10 @@ jobs:
             umask 077
             printf '%s\n' "$EC2_ENV" > .env
             echo "$GHCR_TOKEN" | sudo docker login ghcr.io -u "$GHCR_USER" --password-stdin
+            # 배포마다 태그가 달라 옛 이미지는 태그가 붙은 채 남는다. `prune -f` 는 태그 없는 것만
+            # 지워 디스크가 찼다 (2026-12-13, `no space left on device`). 받기 전에 `-a` 로 지운다 —
+            # 지금 도는 컨테이너의 이미지와 볼륨은 남는다. 이 서버는 이 서비스만 띄운다
+            sudo docker image prune -af
             sudo CRAWLER_IMAGE="$CRAWLER_IMAGE" docker compose -f docker-compose.ec2.yml pull
             sudo CRAWLER_IMAGE="$CRAWLER_IMAGE" docker compose -f docker-compose.ec2.yml up -d --remove-orphans
             sudo docker logout ghcr.io
@@ -138,7 +142,8 @@ jobs:
               build=$(curl -fsS --max-time 5 http://127.0.0.1/health 2>/dev/null | sed -n 's/.*"build":"\([^"]*\)".*/\1/p' || true)
               if [ "$build" = "$BUILD_SHA" ]; then
                 echo "배포 완료: $CRAWLER_IMAGE"
-                sudo docker image prune -f
+                # 방금까지 돌던 이미지는 이제 쓰는 컨테이너가 없다. 다음 배포를 기다리지 않고 지운다
+                sudo docker image prune -af
                 exit 0
               fi
               sleep 5
