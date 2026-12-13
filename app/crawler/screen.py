@@ -35,6 +35,7 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -62,6 +63,8 @@ UNKNOWN = "unknown"
 
 # 한 호출에 싣는 제목 수. 첫 실행은 수백 건이 한꺼번에 온다
 TITLE_BATCH = 100
+logger = logging.getLogger(__name__)
+
 # 본문 단계에 싣는 본문 길이. 직무 이름은 대개 앞쪽에 있고, 긴 공고 하나가 호출을 키우지 않게 한다
 MAX_BODY_CHARS = 8000
 # `screened_jobs.reason` 에 남기는 길이
@@ -154,6 +157,8 @@ def title_prompt(fields: Sequence[str], titles: Sequence[str]) -> str:
 
 
 def body_prompt(fields: Sequence[str], title: str, body: str) -> str:
+    if len(body) > MAX_BODY_CHARS:
+        logger.warning("직군 거르기에 보낸 글이 %d자라 앞 %d자만 보냈다", len(body), MAX_BODY_CHARS)
     clipped = body[:MAX_BODY_CHARS]
     return f"{targets_text(fields)}\n{_BODY_TASK}\n# 공고\n\n제목: {title.strip()}\n\n{clipped}\n"
 

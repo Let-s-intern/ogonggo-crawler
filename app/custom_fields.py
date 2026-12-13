@@ -212,6 +212,8 @@ def _prompt(fields: Sequence[CustomField], title: str, body: str) -> str:
         if field.value_type == TYPE_DATE:
             line += " / YYYY-MM-DD 로 적는다"
         lines.append(line)
+    if len(body) > MAX_BODY_CHARS:
+        logger.warning("추가 항목에 보낸 글이 %d자라 앞 %d자만 보냈다", len(body), MAX_BODY_CHARS)
     lines += ["", "## 공고 제목", title, "", "## 공고 본문", body[:MAX_BODY_CHARS]]
     return "\n".join(lines)
 

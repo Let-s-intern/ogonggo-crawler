@@ -30,7 +30,7 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel
 
 from app.config import Settings
-from app.llm.base import ImageInput, LlmCallError, Provider, Usage, log_usage
+from app.llm.base import ImageInput, LlmCallError, Provider, Usage, is_transient, log_usage
 from app.llm.custom import JSON_SCHEMA, NO_SCHEMA, STRICT_TOOL, CustomDefinition
 
 logger = logging.getLogger(__name__)
@@ -126,8 +126,12 @@ def _caller(name: str, label: str) -> Any:
             # 운영자에게 보이는 문구에는 상태 코드와 메시지만 옮긴다. 키는 헤더로만 나간다.
             # 크레딧 소진에 전용 예외가 없어 429 로 오므로, 메시지를 남겨야 "한도인가
             # 잔액인가" 를 나중에 가를 수 있다
-            code = getattr(exc, "status_code", "없음")
-            raise LlmCallError("api_error", f"{label} 호출 실패({code}): {exc}") from exc
+            status = getattr(exc, "status_code", None)
+            raise LlmCallError(
+                "api_error",
+                f"{label} 호출 실패({status if status is not None else '없음'}): {exc}",
+                retryable=is_transient(status, str(exc)),
+            ) from exc
 
         latency_ms = int((time.monotonic() - started) * 1000)
         usage = _usage(name, model, response, latency_ms)
@@ -299,8 +303,12 @@ def _custom_caller(name: str, label: str, definition: CustomDefinition) -> Any:
                 **request,
             )
         except openai.APIError as exc:
-            code = getattr(exc, "status_code", "없음")
-            raise LlmCallError("api_error", f"{label} 호출 실패({code}): {exc}") from exc
+            status = getattr(exc, "status_code", None)
+            raise LlmCallError(
+                "api_error",
+                f"{label} 호출 실패({status if status is not None else '없음'}): {exc}",
+                retryable=is_transient(status, str(exc)),
+            ) from exc
 
         latency_ms = int((time.monotonic() - started) * 1000)
         usage = _usage(name, model, response, latency_ms)

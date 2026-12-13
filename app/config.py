@@ -84,6 +84,9 @@ class Settings(BaseSettings):
     # 본문이 이미지로만 올라온 공고의 이미지를 수집할 때 읽는다. 글 읽기에 강한 모델을 분류와
     # 따로 둘 수 있게 기능을 나눈다 (`app/crawler/images.py`)
     image_read_provider: str = "gemini"
+    # 기능 이름 → 첫 제공자가 다시 보내도 일시적으로 실패할 때 대신 부를 제공자 이름. 비어 있으면
+    # 넘기지 않는다 (`app/llm/retry.py`). 예: {"classify": "claude"}. 잔액 소진은 넘기지 않는다
+    llm_fallback_providers: dict[str, str] = Field(default_factory=dict)
 
     # 화면에서 추가한 OpenAI 호환 회사. 이름 → 정의 JSON, 이름 → 키, 이름 → 모델이다.
     # 배포가 넣는 값이 아니다 — `app/llm/settings.py` 의 `settings_for` 가 기능마다 설정 사본을

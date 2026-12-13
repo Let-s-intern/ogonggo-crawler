@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
@@ -32,6 +33,8 @@ from app.classify.pieces import number_lines, render, resolve
 from app.classify.schema import FALLBACK_FIELDS, ClassifySchemaError, LinePiece
 from app.config import Settings, get_settings
 from app.llm.base import Usage
+
+logger = logging.getLogger(__name__)
 
 KIND = "회사·모집 기간"
 MAX_CHARS = 12000
@@ -101,6 +104,9 @@ def numbered(body: str, title: str, site_values: Mapping[str, str]) -> list[str]
         for name, value in site_values.items()
         if name in _SITE_LABELS and value.strip()
     ]
+    if len(body) > MAX_CHARS:
+        # 뒤쪽 글은 모델이 보지 못한다. 막지 않고 남기기만 한다 — 회사·모집 기간은 대개 앞에 있다
+        logger.warning("%s 에 보낸 글이 %d자라 앞 %d자만 보냈다", KIND, len(body), MAX_CHARS)
     return [*number_lines(title, body[:MAX_CHARS]), *extra]
 
 
