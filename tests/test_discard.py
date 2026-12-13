@@ -1,10 +1,11 @@
-"""공고 폐기 — 운영자가 지운 공고와 분류가 대상 직군 밖으로 정한 공고 (`app/discard.py`).
+"""공고 폐기 — 운영자가 지운 공고와 분류가 대상 밖으로 정한 공고 (`app/discard.py`).
 
 | 확인 | 깨지면 |
 |---|---|
 | 분류가 직군을 대상 밖으로 정한 공고만 고른다 | 대상 공고가 사라진다 |
 | 나뉜 공고는 번호 하나라도 대상이면 남긴다 | 보낼 수 있는 직무까지 버린다 |
 | 직군이 빈 공고, 보낸 공고, 직접 추가한 공고는 남긴다 | 분류 실패나 사람이 고른 공고가 사라진다 |
+| 최소 경력 3년 이상은 버리고 2년 이하·빈 값은 남긴다 | 확인 필요에 쌓이거나 대상 공고가 사라진다 |
 | 대상 직군을 모두 켜 두었으면 아무것도 고르지 않는다 | 전 직군을 받기로 했는데 버린다 |
 | 버린 공고는 까닭과 함께 남고 다음 수집이 다시 담지 않는다 | 다음 날 다시 들어온다 |
 """
@@ -104,3 +105,31 @@ def test_버린_공고는_까닭과_함께_남고_다시_수집되지_않는다(
     assert tuple(row) == ("https://x/1", "공고 1", discard.OFF_TARGET)
     assert runner._is_known(conn, 1, "source_url", "https://x/1")
     assert conn.execute("SELECT count(*) FROM normalized_jobs").fetchone()[0] == 0
+
+
+def years(conn: sqlite3.Connection, raw_id: int, *values: str | None, workflow: int = 1) -> int:
+    """직무마다 최소 경력 연수를 둔 공고 한 건."""
+    add(conn, raw_id, *["IT·개발"] * len(values), workflow=workflow)
+    for part, value in enumerate(values, start=1):
+        conn.execute(
+            "UPDATE normalized_jobs SET experience_min_years = ? WHERE raw_job_id = ? AND part = ?",
+            (value, raw_id, part),
+        )
+    return raw_id
+
+
+def test_최소_경력_3년_이상인_공고만_고른다(conn: sqlite3.Connection) -> None:
+    three = years(conn, 1, "3")
+    years(conn, 2, "2")
+    years(conn, 3, "0")
+    years(conn, 4, None)
+    years(conn, 5, "5", "1")
+    both = years(conn, 6, "3", "7")
+    years(conn, 7, "5", workflow=2)
+    years(conn, 8, "5")
+    conn.execute(
+        "INSERT INTO spring_deliveries (source_url, status) VALUES ('https://x/8', 'sent')"
+    )
+
+    assert discard.career_over_ids(conn) == [three, both]
+    assert discard.career_over_ids(conn, [1, 2, 3]) == [three]

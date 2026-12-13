@@ -168,7 +168,7 @@ _READY_TO_SEND_SQL = f"(NOT {{sent}} AND {OPEN_SQL} AND NOT {_TROUBLE_SQL})"
 
 # 경력 구분. 분류가 고르는 값 그대로이고, 끝에 연차로 거르는 `3년 이하` 가 붙는다 — 자동 전송이
 # 보내는 범위(인턴~3년차)와 같은 조건이다. 비어 있으면 가르지 않는다
-EXPERIENCE_UP_TO = "up_to_3"
+EXPERIENCE_UP_TO = f"up_to_{TARGET_MAX_YEARS}"
 EXPERIENCE_STATES: dict[str, str] = {
     **EXPERIENCE_TYPES,
     EXPERIENCE_UP_TO: f"{TARGET_MAX_YEARS}년 이하",

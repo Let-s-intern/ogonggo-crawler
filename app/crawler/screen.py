@@ -69,9 +69,6 @@ logger = logging.getLogger(__name__)
 MAX_BODY_CHARS = 8000
 # `screened_jobs.reason` 에 남기는 길이
 MAX_REASON_CHARS = 300
-# "N년 이상" 처럼 위가 열린 경력 조건에서 대상으로 보는 N 의 상한. 위가 닫힌 범위는
-# `target_fields.MAX_CAREER_YEARS` 가 상한이다
-MAX_OPEN_MIN_YEARS = 2
 
 INSTRUCTION = (
     "너는 채용공고가 정해진 직군과 경력 조건에 드는지 가른다. 정해진 모양으로만 답한다. "
@@ -139,13 +136,14 @@ def targets_text(fields: Sequence[str]) -> str:
     else:
         field_text = "모든 직군이 대상이다. 직군으로는 거르지 않는다."
     years = target_fields.MAX_CAREER_YEARS
-    open_years = MAX_OPEN_MIN_YEARS
+    least = target_fields.MAX_MIN_CAREER_YEARS
     career_text = (
         f"요구 경력의 위가 {years}년 이하인 자리가 대상이다. 신입, 인턴, 경력 무관, "
         f'"1~{years}년", "{years}년 이하" 처럼 범위의 위가 {years}년 이하인 자리는 대상이다. '
         f'"2~10년", "{years}~5년" 처럼 범위의 위가 {years}년을 넘으면 아래가 낮아도 대상 밖이다. '
-        f'"경력 {open_years}년 이상" 처럼 위가 열려 있으면 {open_years}년 이상까지만 대상이고, '
-        f'"경력 {open_years + 1}년 이상", "7년 이상" 은 대상 밖이다. "5년 이상 우대" 처럼 우대일 '
+        f"요구하는 최소 경력이 {least + 1}년 이상인 자리는 범위와 상관없이 대상 밖이다. "
+        f'"경력 {least}년 이상" 은 대상이고, "경력 {least + 1}년", "{least + 1}년 이상", '
+        f'"{least + 1}~{years}년", "7년 이상" 은 대상 밖이다. "5년 이상 우대" 처럼 우대일 '
         "뿐인 조건은 경력 조건으로 보지 않는다."
     )
     return f"# 대상 직군\n\n{field_text}\n\n# 대상 경력\n\n{career_text}\n"

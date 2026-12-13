@@ -35,9 +35,12 @@ DEFAULT_FIELDS: tuple[str, ...] = (
 )
 
 
-# 인턴~3년차. 최소 경력이 이보다 긴 공고는 수집에서 거르고(`app/crawler/screen.py`) 보내지도
-# 않는다(`app/deliver/spring.py` 의 `TARGET_MAX_YEARS`). 오공고 고용24 수집과 같은 값이다
+# 인턴~3년차. 위가 닫힌 경력 범위("1~3년")는 위가 이 값 이하여야 대상이다
 MAX_CAREER_YEARS = 3
+# 요구하는 **최소** 경력은 이 값까지다. 최소 3년 이상인 공고는 확인 필요에 쌓지 않고 아예 받지
+# 않는다 (2026-12-13 결정). 수집에서 거르고(`app/crawler/screen.py`), 분류가 뒤늦게 알아내면
+# 버리고(`app/discard.py`), 보내지도 않는다(`app/deliver/spring.py` 의 `TARGET_MAX_YEARS`)
+MAX_MIN_CAREER_YEARS = 2
 
 
 class TargetFieldError(ValueError):

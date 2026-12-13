@@ -423,10 +423,10 @@ def auto_missing(job: Mapping[str, Any] | sqlite3.Row) -> list[str]:
     return empty
 
 
-# 인턴~3년차. 최소 경력 연수는 경력 공고에서 원문이 말할 때만 차므로, 비었으면 보낸다. 신입·인턴은
-# 정규화가 0 으로 채운다. 공고 목록의 경력 조건 `3년 이하` 도 이 조건이다
+# 최소 경력 2년까지. 최소 경력 연수는 경력 공고에서 원문이 말할 때만 차므로, 비었으면 보낸다.
+# 신입·인턴은 정규화가 0 으로 채운다. 공고 목록의 경력 조건 `2년 이하` 도 이 조건이다
 # (`app/api/review_filter.py`)
-TARGET_MAX_YEARS = target_fields.MAX_CAREER_YEARS
+TARGET_MAX_YEARS = target_fields.MAX_MIN_CAREER_YEARS
 TARGET_YEARS_SQL = (
     "(trim(coalesce(n.experience_min_years, '')) = ''"
     f" OR CAST(n.experience_min_years AS INTEGER) <= {TARGET_MAX_YEARS})"

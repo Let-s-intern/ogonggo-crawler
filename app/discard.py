@@ -1,12 +1,14 @@
 """공고 폐기. 공고의 행을 비우고 주소를 남겨 다음 수집이 다시 담지 않게 한다.
 
-두 길이 이 함수를 쓴다.
+세 길이 이 함수를 쓴다.
 
 - 운영자가 공고 목록에서 지운다 (`app/api/review_filter.py`, 2026-10-21, 0061). 지우면 다음 날 같은
   공고가 새 공고로 다시 들어와 같은 것을 여러 번 지웠다
 - AI 분류가 직군을 대상 직군 밖으로 정한다 (`off_target_ids`, 2026-10-22, 0062). 수집은 애매하면
   담으므로(`app/crawler/screen.py`) 대상 밖 공고가 섞여 들어오고, 보내지 않을 뿐 목록에 남아 확인
   필요를 채웠다. 분류가 직군을 정한 뒤에는 애매하지 않다
+- AI 분류가 최소 경력을 대상보다 길게 정한다 (`career_over_ids`, 2026-12-13). 확인 필요에 쌓지 않고
+  받지 않는다
 
 남긴 주소는 `discarded_jobs` 에 있고 수집은 그 주소를 아는 공고로 본다 (`app/crawler/runner.py` 의
 `_is_known`). 다시 받으려면 그 행을 지운다.
@@ -21,6 +23,7 @@ from app.crawler import target_fields
 
 OPERATOR = "operator"
 OFF_TARGET = "off_target"
+CAREER_OVER = "career_over"
 
 # `IN (?, ?, ...)` 에 한 번에 넣을 id 수. SQLite 의 바인딩 개수 상한에 걸리지 않게 끊는다
 _ID_CHUNK = 500
@@ -83,24 +86,56 @@ def off_target_ids(conn: sqlite3.Connection, raw_job_ids: Sequence[int] | None =
     - 이미 오공고로 보낸 공고와 직접 추가한 공고는 버리지 않는다. 사람이 고르고 보낸 것이다
     - 대상 직군을 모두 켜 두었으면 아무것도 고르지 않는다
     """
-    # 수집 모듈이 분류를 거쳐 이 모듈을 읽는다
-    from app.crawler.manual import MANUAL_KIND
-
     fields = target_fields.filtering_fields(conn)
     if not fields:
         return []
     listed = ", ".join("?" for _ in fields)
+    return _classified_ids(
+        conn,
+        f"(trim(coalesce(n.job_field, '')) = '' OR n.job_field IN ({listed}))",
+        fields,
+        raw_job_ids,
+    )
+
+
+def career_over_ids(
+    conn: sqlite3.Connection, raw_job_ids: Sequence[int] | None = None
+) -> list[int]:
+    """AI 분류가 최소 경력을 `MAX_MIN_CAREER_YEARS` 보다 길게 정한 공고.
+
+    `off_target_ids` 와 같은 규칙이다 — 나뉜 공고는 모든 번호가 넘을 때만, 최소 연수가 빈 번호는
+    넘지 않은 것으로, 보낸 공고와 직접 추가한 공고는 버리지 않는다.
+    """
+    return _classified_ids(
+        conn,
+        "(trim(coalesce(n.experience_min_years, '')) = ''"
+        " OR CAST(n.experience_min_years AS INTEGER) <= ?)",
+        (target_fields.MAX_MIN_CAREER_YEARS,),
+        raw_job_ids,
+    )
+
+
+def _classified_ids(
+    conn: sqlite3.Connection,
+    keep_sql: str,
+    keep_params: Sequence[object],
+    raw_job_ids: Sequence[int] | None,
+) -> list[int]:
+    """분류를 마친 공고 중 `keep_sql` 을 만족하는 번호가 하나도 없는 것."""
+    # 수집 모듈이 분류를 거쳐 이 모듈을 읽는다
+    from app.crawler.manual import MANUAL_KIND
+
     sql = (
         "SELECT r.id FROM raw_jobs r JOIN workflows w ON w.id = r.workflow_id"
         " WHERE coalesce(w.kind, '') != ?"
         " AND EXISTS (SELECT 1 FROM job_classifications c WHERE c.raw_job_id = r.id)"
         " AND EXISTS (SELECT 1 FROM normalized_jobs n WHERE n.raw_job_id = r.id)"
         " AND NOT EXISTS (SELECT 1 FROM normalized_jobs n WHERE n.raw_job_id = r.id"
-        f" AND (trim(coalesce(n.job_field, '')) = '' OR n.job_field IN ({listed})))"
+        f" AND {keep_sql})"
         " AND NOT EXISTS (SELECT 1 FROM normalized_jobs n JOIN spring_deliveries d"
         " ON d.source_url = n.source_url AND d.status = 'sent' WHERE n.raw_job_id = r.id)"
     )
-    params: list[object] = [MANUAL_KIND, *fields]
+    params: list[object] = [MANUAL_KIND, *keep_params]
     if raw_job_ids is None:
         return [int(row[0]) for row in conn.execute(sql + " ORDER BY r.id", params)]
     found: list[int] = []

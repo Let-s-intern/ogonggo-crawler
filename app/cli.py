@@ -8,13 +8,19 @@ python -m app.cli spring backfill-source-html [--after-job-id 0]
 python -m app.cli gate backlog [--run] [--limit 50]
 python -m app.cli enrich backlog [--run] [--limit 30]
 python -m app.cli discard off-target [--run]
+python -m app.cli discard career-over [--run]
+python -m app.cli failures report [--bucket agent] [--limit 5]
+python -m app.cli failures try --report report.json --workflow-id 3 [--selectors new.json]
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import sqlite3
+import tempfile
+from pathlib import Path
 
 from app import db, discard
 from app.classify import gate
@@ -58,6 +64,10 @@ def main(argv: list[str] | None = None) -> int:
         "off-target", help="분류가 직군을 대상 밖으로 정한 공고를 센다. --run 이면 폐기한다"
     )
     off.add_argument("--run", action="store_true", help="세기만 하지 않고 폐기한다")
+    career = discard_sub.add_parser(
+        "career-over", help="최소 경력이 대상보다 긴 공고를 센다. --run 이면 폐기한다"
+    )
+    career.add_argument("--run", action="store_true", help="세기만 하지 않고 폐기한다")
     check_parser = sub.add_parser(
         "source-check", help="상시 채용 마감 여부 확인 (app/source_check/)"
     )
@@ -68,9 +78,22 @@ def main(argv: list[str] | None = None) -> int:
     )
     check_run.add_argument("--close", action="store_true", help="판정만 하지 않고 마감한다")
     check_run.add_argument("--limit", type=int, default=20, help="볼 공고 수 (기본 20)")
+    failures = sub.add_parser("failures", help="멈춘 수집 목록과 재현 (app/self_heal.py)")
+    failures_sub = failures.add_subparsers(dest="action", required=True)
+    listed = failures_sub.add_parser("report", help="마지막 수집이 실패한 사이트를 JSON 으로 낸다")
+    listed.add_argument("--bucket", choices=["agent", "retry", "human"], default=None)
+    listed.add_argument("--limit", type=int, default=0, help="0 이면 전부")
+    attempt = failures_sub.add_parser(
+        "try", help="목록의 사이트 하나를 빈 DB 에서 시험 수집한다. 운영 DB 는 건드리지 않는다"
+    )
+    attempt.add_argument("--report", required=True, help="failures report 가 낸 JSON 파일")
+    attempt.add_argument("--workflow-id", type=int, required=True)
+    attempt.add_argument("--selectors", default="", help="저장된 것 대신 쓸 셀렉터 JSON 파일")
     parser.add_argument("--database", default=None, help="기본값은 DATABASE_PATH")
 
     args = parser.parse_args(argv)
+    if args.group == "failures" and args.action == "try":
+        return _failure_try(args.report, args.workflow_id, args.selectors)
     conn = db.connect(args.database)
     try:
         if args.group == "spring":
@@ -80,9 +103,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.group == "enrich":
             return _enrich_backlog(conn, run=args.run, limit=args.limit)
         if args.group == "discard":
+            if args.action == "career-over":
+                return _discard_career_over(conn, run=args.run)
             return _discard_off_target(conn, run=args.run)
         if args.group == "source-check":
             return _source_check(conn, close=args.close, limit=args.limit)
+        if args.group == "failures":
+            return _failure_report(conn, bucket=args.bucket, limit=args.limit)
         if args.action == "up":
             applied = db.migrate_up(conn)
             print("적용됨: " + (", ".join(applied) if applied else "없음 (이미 최신)"))
@@ -159,6 +186,17 @@ def _enrich_backlog(conn: sqlite3.Connection, *, run: bool, limit: int) -> int:
     return 1 if progress.failed else 0
 
 
+def _discard_career_over(conn: sqlite3.Connection, *, run: bool) -> int:
+    """쌓인 공고 중 최소 경력이 대상보다 긴 것을 폐기한다. 새 공고는 분류 끝에서 버린다."""
+    picked = discard.career_over_ids(conn)
+    print(f"최소 경력이 대상보다 긴 공고 {len(picked)}건")
+    if not run or not picked:
+        return 0
+    raw, normalized, _ = discard.discard(conn, picked, reason=discard.CAREER_OVER)
+    print(f"폐기: 수집 건 {raw}건, 정규화 행 {normalized}건")
+    return 0
+
+
 def _discard_off_target(conn: sqlite3.Connection, *, run: bool) -> int:
     """쌓인 공고 중 분류가 직군을 대상 밖으로 정한 것을 폐기한다. 새 공고는 분류 끝에서 버린다.
 
@@ -173,10 +211,6 @@ def _discard_off_target(conn: sqlite3.Connection, *, run: bool) -> int:
     return 0
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
-
-
 def _source_check(conn: sqlite3.Connection, *, close: bool, limit: int) -> int:
     from app.source_check import runner
 
@@ -189,3 +223,36 @@ def _source_check(conn: sqlite3.Connection, *, close: bool, limit: int) -> int:
         )
     print("\n".join(runner.report_lines(result)))
     return 1 if result.reason else 0
+
+
+def _failure_report(conn: sqlite3.Connection, *, bucket: str | None, limit: int) -> int:
+    from app import self_heal
+
+    items = self_heal.report(conn)
+    if bucket:
+        items = [item for item in items if item["bucket"] == bucket]
+    if limit > 0:
+        items = items[:limit]
+    print(json.dumps(items, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _failure_try(report_path: str, workflow_id: int, selectors_path: str) -> int:
+    from app import self_heal
+
+    items = json.loads(Path(report_path).read_text(encoding="utf-8"))
+    item = next((item for item in items if item["workflow_id"] == workflow_id), None)
+    if item is None:
+        print(f"목록에 workflow {workflow_id} 가 없다")
+        return 2
+    selectors = Path(selectors_path).read_text(encoding="utf-8") if selectors_path else ""
+    with tempfile.TemporaryDirectory() as folder:
+        passed, detail = asyncio.run(
+            self_heal.reproduce(item, str(Path(folder) / "try.db"), selectors_json=selectors)
+        )
+    print(("통과 " if passed else "실패 ") + detail)
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

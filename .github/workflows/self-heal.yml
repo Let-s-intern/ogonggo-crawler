@@ -1,0 +1,253 @@
+# 멈춘 수집을 코딩 에이전트가 고쳐 PR 로 올린다. 머지는 사람이 한다 — main 에 들어가면 곧 배포다.
+#
+# 잡을 넷으로 가른 것은 권한 때문이다. 에이전트가 쓴 코드는 믿지 않는다.
+#   collect  서버에 SSH 로 들어가 실패 목록만 받는다. EC2 키는 이 잡에만 있다
+#   fix      에이전트가 고친다. 모델 API 키만 있고 저장소에는 쓰지 못한다
+#   verify   고친 코드를 비밀 값 없이 돌려 검사한다
+#   pr       패치를 적용해 PR 을 연다. 저장소에 쓸 수 있는 대신 코드를 실행하지 않는다
+#
+# 에이전트는 Claude Code 이고 모델은 DeepSeek 의 Anthropic 호환 주소로 부른다.
+#
+# 레포 시크릿   DEEPSEEK_API_KEY (새로 필요), EC2_HOST, EC2_USER, EC2_KEY (배포와 같다),
+#               DAILY_REPORT_SLACK_WEBHOOK (있으면 알린다)
+# 레포 변수     SELF_HEAL_ENABLED=true 여야 예약 실행이 돈다. SELF_HEAL_MAX_SITES(기본 3),
+#               SELF_HEAL_MODEL(기본 deepseek-flash), SELF_HEAL_MAX_USD(기본 5),
+#               CRAWL_USER_AGENT(서버와 같게)
+# 비용 상한     SELF_HEAL_MAX_USD 는 Claude Code 가 어림한 값이라 DeepSeek 청구액과 다를 수 있다.
+#               확실한 상한은 이 키의 충전 잔액과 잡의 timeout-minutes 다
+# 레포 설정     Actions > General > "Allow GitHub Actions to create and approve pull requests"
+#
+# 서버는 한국 시간 08~14시에만 켜져 있다. 예약은 13:05(04:05 UTC)이다 — 평일 01~04시 UTC 는
+# DeepSeek 요금이 두 배다.
+name: self-heal
+
+on:
+  schedule:
+    - cron: "5 4 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: self-heal
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  CRAWL_USER_AGENT: ${{ vars.CRAWL_USER_AGENT }}
+
+jobs:
+  collect:
+    if: github.event_name == 'workflow_dispatch' || vars.SELF_HEAL_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      count: ${{ steps.report.outputs.count }}
+    steps:
+      # 앞서 올린 PR 이 아직 열려 있으면 돌지 않는다. 같은 사이트를 매일 다시 고치며 돈을 쓰게 된다
+      - name: 열린 자가 복구 PR 확인
+        id: open
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          count=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --json headRefName \
+            --jq '[.[] | select(.headRefName | startswith("self-heal/"))] | length')
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+
+      - name: 실패 목록 받기
+        id: report
+        if: steps.open.outputs.count == '0'
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          EC2_KEY: ${{ secrets.EC2_KEY }}
+          MAX_SITES: ${{ vars.SELF_HEAL_MAX_SITES || '3' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s\n' "$EC2_KEY" > key
+          ssh -i key -o StrictHostKeyChecking=accept-new "$EC2_USER@$EC2_HOST" \
+            'cd ~/ogonggo-crawler && sudo CRAWLER_IMAGE=unused docker compose -f docker-compose.ec2.yml exec -T api python -m app.cli failures report' \
+            > all.json
+          rm key
+          jq --argjson max "$MAX_SITES" '[.[] | select(.bucket == "agent")][:$max]' all.json > report.json
+          count=$(jq length report.json)
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          {
+            echo "## 실패 목록"
+            jq -r '.[] | "- [\(.bucket)] \(.workflow_id) \(.name): \(.error_class // .run_status), 연속 \(.streak)회"' all.json
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.report.outputs.count > 0
+        with:
+          name: report
+          path: report.json
+          retention-days: 7
+
+  fix:
+    needs: collect
+    if: needs.collect.outputs.count > 0
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.patch.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 의존성 설치
+        run: |
+          pip install -e ".[dev]"
+          python -m playwright install --with-deps chromium
+          npm install -g @anthropic-ai/claude-code
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: report
+          path: .self-heal
+
+      - name: 에이전트 실행
+        env:
+          ANTHROPIC_BASE_URL: https://api.deepseek.com/anthropic
+          ANTHROPIC_AUTH_TOKEN: ${{ secrets.DEEPSEEK_API_KEY }}
+          ANTHROPIC_MODEL: ${{ vars.SELF_HEAL_MODEL || 'deepseek-flash' }}
+          ANTHROPIC_DEFAULT_OPUS_MODEL: ${{ vars.SELF_HEAL_MODEL || 'deepseek-flash' }}
+          ANTHROPIC_DEFAULT_SONNET_MODEL: ${{ vars.SELF_HEAL_MODEL || 'deepseek-flash' }}
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: deepseek-flash
+          CLAUDE_CODE_SUBAGENT_MODEL: deepseek-flash
+          MAX_USD: ${{ vars.SELF_HEAL_MAX_USD || '5' }}
+        run: |
+          claude -p "$(cat .github/self-heal/prompt.md)" \
+            --max-budget-usd "$MAX_USD" \
+            --allowedTools "Read" "Grep" "Glob" "Edit" "Write" \
+              "Bash(python -m app.cli failures try:*)" \
+              "Bash(python -m pytest:*)" "Bash(python -m ruff:*)"
+
+      # 에이전트가 예산을 다 쓰고 멈춰도 그때까지의 것은 남긴다
+      - name: 패치 만들기
+        id: patch
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          git add -A -- app tests
+          git diff --cached --binary > out/fix.patch
+          cp .self-heal/result.md .self-heal/fixed.json out/ 2>/dev/null || true
+          [ -s out/fix.patch ] && changed=true || changed=false
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+          [ -f out/result.md ] && cat out/result.md >> "$GITHUB_STEP_SUMMARY" || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fix
+          path: out
+          retention-days: 7
+
+  verify:
+    needs: fix
+    if: always() && needs.fix.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: report
+          path: ${{ runner.temp }}/report
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: fix
+          path: ${{ runner.temp }}/fix
+
+      - name: 패치 적용과 검사
+        run: |
+          git apply "$RUNNER_TEMP/fix/fix.patch"
+          pip install -e ".[dev]"
+          python -m playwright install --with-deps chromium
+          ruff format --check .
+          ruff check .
+          mypy app
+          pytest -q -m "not live"
+
+      - name: 고쳤다는 사이트를 다시 시험 수집
+        run: |
+          {
+            echo "## 검증 (별도 잡)"
+            echo "- ruff, mypy, pytest 통과"
+            for id in $(jq -r '.[] | numbers' "$RUNNER_TEMP/fix/fixed.json" 2>/dev/null); do
+              out=$(python -m app.cli failures try --report "$RUNNER_TEMP/report/report.json" --workflow-id "$id" 2>/dev/null | tail -1) || true
+              echo "- workflow $id: ${out:-결과 없음}"
+            done
+          } > verify.md
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verify
+          path: verify.md
+          retention-days: 7
+
+  pr:
+    needs: [fix, verify]
+    if: always() && needs.verify.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: fix
+          path: ${{ runner.temp }}/fix
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: verify
+          path: ${{ runner.temp }}/verify
+
+      - name: PR 열기
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SLACK: ${{ secrets.DAILY_REPORT_SLACK_WEBHOOK }}
+        run: |
+          set -euo pipefail
+          patch="$RUNNER_TEMP/fix/fix.patch"
+          if git apply --numstat "$patch" | cut -f3 | grep -vE '^(app|tests)/'; then
+            echo "app/ 과 tests/ 밖을 고친 패치는 올리지 않는다"
+            exit 1
+          fi
+          branch="self-heal/$GITHUB_RUN_ID"
+          git switch -c "$branch"
+          git apply --index "$patch"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "fix(crawler): 멈춘 수집 자가 복구"
+          git push origin "$branch"
+          cat "$RUNNER_TEMP/fix/result.md" "$RUNNER_TEMP/verify/verify.md" > body.md 2>/dev/null || true
+          url=$(gh pr create --base main --head "$branch" \
+            --title "fix(crawler): 멈춘 수집 자가 복구 ($(date +%F))" --body-file body.md)
+          if [ -n "$SLACK" ]; then
+            curl -fsS -X POST -H 'Content-Type: application/json' \
+              --data "$(jq -n --arg text "자가 복구 PR 이 올라왔다: $url" '{text: $text}')" "$SLACK"
+          fi

@@ -408,6 +408,12 @@ async def classify_ids(
             discard.discard(conn, off_target, reason=discard.OFF_TARGET)
             progress.discarded += len(off_target)
             logger.info("분류: 대상 직군 밖 공고 %s건을 버렸다", len(off_target))
+        # 최소 경력이 대상보다 긴 공고도 같다. 확인 필요에 남기지 않는다 (2026-12-13)
+        career_over = discard.career_over_ids(conn, [i for i in done if i not in off_target])
+        if career_over:
+            discard.discard(conn, career_over, reason=discard.CAREER_OVER)
+            progress.discarded += len(career_over)
+            logger.info("분류: 최소 경력이 대상보다 긴 공고 %s건을 버렸다", len(career_over))
     if deliver and progress.processed:
         # 분류가 끝난 공고를 오공고로 보낸다 (2026-09-15 결정). 전송이 실패해도 분류는 성공이다
         await deliver_after_classify(conn, settings)
