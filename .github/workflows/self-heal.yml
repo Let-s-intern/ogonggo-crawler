@@ -6,18 +6,24 @@
 #   verify   고친 코드를 비밀 값 없이 돌려 검사한다
 #   pr       패치를 적용해 PR 을 연다. 저장소에 쓸 수 있는 대신 코드를 실행하지 않는다
 #
-# 레포 시크릿   ANTHROPIC_API_KEY (새로 필요), EC2_HOST, EC2_USER, EC2_KEY (배포와 같다),
+# 에이전트는 Claude Code 이고 모델은 DeepSeek 의 Anthropic 호환 주소로 부른다.
+#
+# 레포 시크릿   DEEPSEEK_API_KEY (새로 필요), EC2_HOST, EC2_USER, EC2_KEY (배포와 같다),
 #               DAILY_REPORT_SLACK_WEBHOOK (있으면 알린다)
 # 레포 변수     SELF_HEAL_ENABLED=true 여야 예약 실행이 돈다. SELF_HEAL_MAX_SITES(기본 3),
-#               SELF_HEAL_MAX_USD(기본 5), CRAWL_USER_AGENT(서버와 같게)
+#               SELF_HEAL_MODEL(기본 deepseek-flash), SELF_HEAL_MAX_USD(기본 5),
+#               CRAWL_USER_AGENT(서버와 같게)
+# 비용 상한     SELF_HEAL_MAX_USD 는 Claude Code 가 어림한 값이라 DeepSeek 청구액과 다를 수 있다.
+#               확실한 상한은 이 키의 충전 잔액과 잡의 timeout-minutes 다
 # 레포 설정     Actions > General > "Allow GitHub Actions to create and approve pull requests"
 #
-# 서버는 한국 시간 08~14시에만 켜져 있다. 예약은 12:00(03:00 UTC)이다.
+# 서버는 한국 시간 08~14시에만 켜져 있다. 예약은 13:05(04:05 UTC)이다 — 평일 01~04시 UTC 는
+# DeepSeek 요금이 두 배다.
 name: self-heal
 
 on:
   schedule:
-    - cron: "0 3 * * *"
+    - cron: "5 4 * * *"
   workflow_dispatch:
 
 concurrency:
@@ -111,7 +117,13 @@ jobs:
 
       - name: 에이전트 실행
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_BASE_URL: https://api.deepseek.com/anthropic
+          ANTHROPIC_AUTH_TOKEN: ${{ secrets.DEEPSEEK_API_KEY }}
+          ANTHROPIC_MODEL: ${{ vars.SELF_HEAL_MODEL || 'deepseek-flash' }}
+          ANTHROPIC_DEFAULT_OPUS_MODEL: ${{ vars.SELF_HEAL_MODEL || 'deepseek-flash' }}
+          ANTHROPIC_DEFAULT_SONNET_MODEL: ${{ vars.SELF_HEAL_MODEL || 'deepseek-flash' }}
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: deepseek-flash
+          CLAUDE_CODE_SUBAGENT_MODEL: deepseek-flash
           MAX_USD: ${{ vars.SELF_HEAL_MAX_USD || '5' }}
         run: |
           claude -p "$(cat .github/self-heal/prompt.md)" \
