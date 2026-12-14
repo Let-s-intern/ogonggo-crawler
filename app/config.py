@@ -112,6 +112,10 @@ class Settings(BaseSettings):
     crawl_delay_seconds: float = 3.0
     crawl_timeout_seconds: float = 20.0
     crawl_max_retries: int = 3
+    # robots.txt 를 볼지. 기본은 보지 않는다 (2026-12-14). 하루 한 번 도는 수집이라 사이트에
+    # 부담이 적고, 문제가 되면 회사가 연락하거나 IP 를 막는다. 요청 간격·User-Agent 는 그대로
+    # 지킨다. 켜면 아래 호스트 목록만 빼고 robots 를 따른다
+    crawl_respect_robots: bool = False
     # robots.txt 를 보지 않는 호스트. 쉼표로 잇는다. 요청 간격·User-Agent 는 그대로 지킨다.
     # 운영자가 사이트마다 정한다 — 한진은 채용 경로를 막아 두었지만 수집하기로 했다 (2026-10-21).
     # 파이썬 3.12 의 robots 파서는 `Allow: /` 를 먼저 따라 이를 허용으로 읽었고, 표준대로 읽는

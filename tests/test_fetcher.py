@@ -93,6 +93,7 @@ def make_fetcher(
     delay: float = DELAY_SECONDS,
     max_retries: int = MAX_RETRIES,
     robots_ignore_hosts: str = "",
+    respect_robots: bool = True,
 ) -> Fetcher:
     settings = Settings(
         crawl_user_agent=USER_AGENT,
@@ -100,6 +101,7 @@ def make_fetcher(
         crawl_timeout_seconds=5.0,
         crawl_max_retries=max_retries,
         crawl_robots_ignore_hosts=robots_ignore_hosts,
+        crawl_respect_robots=respect_robots,
     )
     return Fetcher(
         settings=settings,
@@ -229,6 +231,26 @@ async def test_robots_를_보지_않기로_한_호스트는_robots_를_읽지_�
 
     assert site.urls() == [LIST_URL, LIST_URL]
     # 요청 간격은 그대로 지킨다
+    times = site.times()
+    assert times[1] - times[0] >= DELAY_SECONDS
+
+
+async def test_기본_설정은_robots_를_읽지_않고_가져온다() -> None:
+    """2026-12-14: 하루 한 번 도는 수집이라 robots 를 기본으로 보지 않는다. 간격은 지킨다."""
+    clock = FakeClock()
+    site = StubSite(clock, robots_then(ROBOTS_DISALLOW_JOBS, ok_page))
+    fetcher = Fetcher(
+        settings=Settings(crawl_user_agent=USER_AGENT, crawl_delay_seconds=DELAY_SECONDS),
+        transport=site.transport,
+        clock=clock.time,
+        sleep=clock.sleep,
+    )
+
+    await fetcher.fetch(LIST_URL)
+    await fetcher.fetch(LIST_URL)
+    await fetcher.aclose()
+
+    assert site.urls() == [LIST_URL, LIST_URL]
     times = site.times()
     assert times[1] - times[0] >= DELAY_SECONDS
 

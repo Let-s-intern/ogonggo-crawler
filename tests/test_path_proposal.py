@@ -114,7 +114,9 @@ def answering(reply: PathAnswer, prompts: list[str] | None = None) -> Any:
     return ask
 
 
-def site(seen: list[str] | None = None, body: str = BODY) -> Fetcher:
+def site(
+    seen: list[str] | None = None, body: str = BODY, *, respect_robots: bool = False
+) -> Fetcher:
     def handle(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/robots.txt":
             return httpx.Response(200, text=ROBOTS)
@@ -124,12 +126,14 @@ def site(seen: list[str] | None = None, body: str = BODY) -> Fetcher:
             return httpx.Response(200, text=body, headers={"content-type": "application/json"})
         return httpx.Response(404, text="not found")
 
-    settings = Settings(crawl_delay_seconds=0.0, crawl_max_retries=1)
+    settings = Settings(
+        crawl_delay_seconds=0.0, crawl_max_retries=1, crawl_respect_robots=respect_robots
+    )
     return Fetcher(settings=settings, transport=httpx.MockTransport(handle))
 
 
-async def run(reply: PathAnswer, **overrides: Any) -> Any:
-    client = site()
+async def run(reply: PathAnswer, *, respect_robots: bool = False, **overrides: Any) -> Any:
+    client = site(respect_robots=respect_robots)
     try:
         return await propose_path(answering(reply), client, evidence(**overrides), today=TODAY)
     finally:
@@ -152,7 +156,8 @@ async def test_확인을_통과한_제안은_목록_경로가_된다() -> None:
 
 @pytest.mark.asyncio
 async def test_robots_가_막은_주소를_제안하면_버린다() -> None:
-    proposal = await run(answer(url=PAGED))
+    """robots 를 따르기로 켰을 때다."""
+    proposal = await run(answer(url=PAGED), respect_robots=True)
 
     assert proposal.path is None
     assert "robots" in proposal.note

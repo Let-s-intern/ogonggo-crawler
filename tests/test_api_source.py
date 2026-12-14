@@ -88,15 +88,14 @@ async def test_the_list_api_yields_every_posting() -> None:
 
 
 async def test_the_request_goes_out_as_the_configured_post() -> None:
-    """설정에 적은 메서드와 본문 그대로 나간다. robots 도 먼저 확인한다."""
+    """설정에 적은 메서드와 본문 그대로 나간다. robots 는 기본으로 읽지 않는다."""
     seen: list[httpx.Request] = []
     client = fetcher_for(api_handler(seen))
 
     await fetch_list(client, LIST_CONFIG)
     await client.aclose()
 
-    robots, call = seen
-    assert robots.url.path == "/robots.txt"
+    (call,) = seen
     assert (call.method, str(call.url)) == ("POST", LIST_CONFIG.url)
     assert json.loads(call.content) == LIST_CONFIG.body
     assert call.headers["user-agent"] == client.user_agent

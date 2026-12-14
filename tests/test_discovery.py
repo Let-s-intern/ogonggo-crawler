@@ -96,8 +96,11 @@ def settings() -> Settings:
     return Settings(crawl_delay_seconds=0.0, crawl_max_retries=1)
 
 
-def fetcher_for(handler: Any) -> Fetcher:
-    return Fetcher(settings=settings(), transport=httpx.MockTransport(handler))
+def fetcher_for(handler: Any, *, respect_robots: bool = False) -> Fetcher:
+    return Fetcher(
+        settings=settings().model_copy(update={"crawl_respect_robots": respect_robots}),
+        transport=httpx.MockTransport(handler),
+    )
 
 
 def handler_for(pages: dict[str, str], seen: list[str] | None = None) -> Any:
@@ -1044,7 +1047,8 @@ async def test_robots_가_막은_목록_API_는_헤더_문제라고_하지_않�
             return httpx.Response(200, text="User-agent: *\nDisallow: /api/job-list?page=\n")
         return handler_for({LIST_URL: SHELL, BARE_DETAIL_URL: BARE_DETAIL})(request)
 
-    client = fetcher_for(handle)
+    # robots 를 따르기로 켰을 때의 안내다
+    client = fetcher_for(handle, respect_robots=True)
     try:
         discovery = await discover_detail_path(
             LIST_URL,
