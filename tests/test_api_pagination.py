@@ -173,8 +173,8 @@ async def test_the_host_delay_holds_between_pages() -> None:
     await fetch_list(client, HANWHA)
     await client.aclose()
 
-    # robots 1회 + 목록 4쪽. 첫 요청을 뺀 나머지 앞에 딜레이가 붙는다
-    assert len(clock.slept) == 4
+    # 목록 4쪽. 첫 요청을 뺀 나머지 앞에 딜레이가 붙는다 (robots 는 기본으로 읽지 않는다)
+    assert len(clock.slept) == 3
     assert all(seconds == pytest.approx(DELAY_SECONDS) for seconds in clock.slept)
 
 

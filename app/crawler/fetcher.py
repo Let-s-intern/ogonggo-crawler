@@ -6,7 +6,8 @@
   막히면 `BotChallengeError` 로 알리고, 그 사이트는 렌더 경로가 브라우저로 연다
   (`app/crawler/playwright.py`)
 - 같은 호스트로 가는 요청 사이에 최소 딜레이를 실제로 기다린다
-- 첫 요청 전에 robots.txt 를 확인하고, disallow 면 대상 요청을 보내지 않고 실패한다
+- robots.txt 는 기본으로 보지 않는다 (`Settings.crawl_respect_robots`). 켜면 첫 요청 전에
+  robots.txt 를 확인하고, disallow 면 대상 요청을 보내지 않고 실패한다
 - transport 실패(타임아웃, 연결 끊김, 5xx)만 백오프 재시도한다. 4xx 는 재시도하지 않는다
 
 호스트별 딜레이는 인스턴스가 하나일 때만 사실이다. 호출부는 `get_fetcher()` 를 쓴다.
@@ -177,6 +178,7 @@ class Fetcher:
         self._last_request_at: dict[str, float] = {}
         self._host_locks: dict[str, asyncio.Lock] = {}
         self._robots: dict[str, RobotFileParser | None] = {}
+        self._respect_robots = resolved.crawl_respect_robots
         self._robots_ignored = _hosts(resolved.crawl_robots_ignore_hosts)
 
     async def fetch(self, url: str) -> FetchResult:
@@ -246,6 +248,9 @@ class Fetcher:
         if parts.scheme not in ("http", "https") or not parts.netloc:
             raise FetchError(f"가져올 수 없는 URL 이다: {url}")
 
+        if not self._respect_robots:
+            # 기본은 robots 를 보지 않는다 (`Settings.crawl_respect_robots`)
+            return
         if parts.netloc.lower() in self._robots_ignored:
             # 운영자가 robots 를 보지 않기로 한 호스트다 (`Settings.crawl_robots_ignore_hosts`)
             return

@@ -165,6 +165,7 @@ def build(
             crawl_user_agent=USER_AGENT,
             crawl_delay_seconds=DELAY_SECONDS,
             crawl_max_retries=0,
+            crawl_respect_robots=True,
         ),
         transport=transport,
         clock=clock.time,
