@@ -12,6 +12,8 @@ AI 는 가짜 제공자가 답한다.
 | 글자가 적으면 브라우저로 다시 연다 | 자바스크립트 화면이 전부 모르겠음이 된다 |
 | 마감만 오공고에 보내고, 나뉜 공고의 원문은 한 번만 연다 | 같은 사이트를 여러 번 두드린다 |
 | 다 보면 이어 볼 자리를 0 으로, 멈추면 본 데까지 남긴다 | 뒤쪽 공고를 영영 보지 못한다 |
+| 글자 없는 작은 화면의 마감 알림창만 마감 | 내려간 고용24 공고가 쌓이거나 살아 있는 공고가 닫힌다 |
+| 공고별 판정과 모르겠음 연속 횟수를 남긴다 | 쌓이는 모르겠음이 새것인지 묵은 것인지 모른다 |
 """
 
 from __future__ import annotations
@@ -222,6 +224,61 @@ async def test_글자가_적으면_브라우저로_다시_연다(
     assert ai.prompts == []
 
 
+WORK24_GONE = """<html><body>
+<form id="frm" action="/wk/a/b/1500/empDetailAuthView.do" method="post">
+<input name="wantedAuthNo" type="hidden" value="K1"/></form></body></html>
+<script type="text/javaScript">
+    var msgStr = '구인정보를 확인할 수 없습니다.';
+    msgStr = msgStr.replace(/<br \\/([^>]*)>/ig, "\\n");
+    alert(msgStr);
+    history.back(-1);
+</script>"""
+
+
+async def test_글자_없이_마감_알림창만_띄우면_브라우저도_AI_도_없이_마감이다(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url = "https://www.work24.go.kr/wk/a/b/1500/empDetailAuthView.do?wantedAuthNo=K1"
+    ai = FakeAi().install(monkeypatch)
+    rendered = Pages({})
+
+    result = await verdict(conn, page(url, WORK24_GONE), url=url, renderer=rendered)
+
+    assert result.status == CLOSED
+    assert "구인정보를 확인할 수 없습니다" in result.reason
+    assert rendered.calls == []
+    assert ai.prompts == []
+
+
+async def test_큰_화면_껍데기의_안내_문구로는_마감하지_않는다(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundle = "var a=1;" * 5000
+    html = (
+        "<body><div id=root></div></body><script>"
+        f"var notFoundMessage = '공고를 찾을 수 없습니다'; {bundle} alert('x');</script>"
+    )
+    FakeAi(status="open").install(monkeypatch)
+
+    result = await verdict(conn, page("https://site.test/jobs/1", html))
+
+    assert result.status == UNKNOWN
+    assert "알림창" in result.reason
+
+
+async def test_마감이_아닌_알림창_문구는_AI_에게_함께_넘긴다(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    html = OPEN_PAGE.replace("</h1>", "</h1><a>마감된 공고 보기</a>") + (
+        "<script>alert('지원 전 이력서를 확인하세요');</script>"
+    )
+    ai = FakeAi(status="open").install(monkeypatch)
+
+    await verdict(conn, page("https://site.test/jobs/1", html))
+
+    assert "[알림창] 지원 전 이력서를 확인하세요" in ai.prompts[0]
+
+
 def test_정리된_제목도_낱말이_대부분_보이면_보인다고_본다() -> None:
     text = "오공고 백엔드 개발자 (경력) 상시 채용 안내"
     assert shows_title(text, "[오공고] 백엔드 개발자 채용")
@@ -414,6 +471,63 @@ async def test_손으로_돌리면_시작_알림도_보내지_않는다(
     )
 
     assert sent == []
+
+
+async def test_공고별_판정과_모르겠음_연속_횟수를_남긴다(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server([target(1, "https://a.test/1"), target(2, "https://b.test/2")], monkeypatch)
+    monkeypatch.setattr(judge_module, "_no_such_host", lambda url: False)
+    down = Pages(
+        {
+            "https://a.test/1": TransportError("시간 초과"),
+            "https://b.test/2": page("https://b.test/2"),
+        }
+    )
+
+    async def lap(pages: Pages) -> runner.RunResult:
+        return await runner.run_once(
+            conn, settings=SETTINGS, fetcher=pages, renderer=Pages({}), report=False
+        )
+
+    first = await lap(down)
+    second = await lap(down)
+    rows = dict(conn.execute("SELECT job_id, unknown_count FROM source_check_results").fetchall())
+
+    assert rows == {1: 2, 2: 0}
+    assert first.checked[0].streak is not None and first.checked[0].streak.count == 1
+    assert second.checked[0].streak is not None and second.checked[0].streak.count == 2
+    assert "모르겠음 중 처음 0 · 지난 바퀴부터 이어짐 1 (그중 7일 넘음 0)" in runner.report_lines(
+        second
+    )
+
+    await lap(
+        Pages(
+            {
+                "https://a.test/1": page("https://a.test/1"),
+                "https://b.test/2": page("https://b.test/2"),
+            }
+        )
+    )
+    row = conn.execute(
+        "SELECT status, unknown_count, unknown_since FROM source_check_results WHERE job_id = 1"
+    ).fetchone()
+    assert tuple(row) == (OPEN, 0, None)
+
+
+async def test_손으로_돌리면_판정을_남기지_않는다(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server([target(1, "https://a.test/1")], monkeypatch)
+    await runner.run_once(
+        conn,
+        settings=SETTINGS,
+        fetcher=Pages({"https://a.test/1": page("https://a.test/1")}),
+        renderer=Pages({}),
+        close=False,
+        report=False,
+    )
+    assert conn.execute("SELECT COUNT(*) FROM source_check_results").fetchone()[0] == 0
 
 
 def test_시작_알림은_이어_볼_자리를_적는다() -> None:

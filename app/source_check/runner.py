@@ -28,7 +28,7 @@ from app.crawler.fetcher import FetchError, FetchResult, PageSource, get_fetcher
 from app.crawler.playwright import Renderer, RenderUnavailableError
 from app.job_analysis.ogonggo import OgonggoUnavailable, connection
 from app.notify import work_report
-from app.source_check import ogonggo
+from app.source_check import history, ogonggo
 from app.source_check.judge import CLOSED, OPEN, UNKNOWN, Verdict, fetch_url, judge
 from app.source_check.ogonggo import Target
 
@@ -40,6 +40,8 @@ PAGE_SIZE = 100
 CONCURRENCY = 4
 # 슬랙에 마감한 공고를 몇 건까지 적는가
 REPORT_CLOSED_LINES = 15
+# 이 날수를 넘게 '모르겠음' 이 이어진 공고는 보고에 따로 센다
+LONG_UNKNOWN_DAYS = 7
 
 
 @dataclass
@@ -47,6 +49,8 @@ class Checked:
     target: Target
     verdict: Verdict
     close_error: str = ""
+    # 자동으로 돈 바퀴에서만 남긴다. 손으로 돌리면 None 이다
+    streak: history.Streak | None = None
 
 
 @dataclass
@@ -151,6 +155,8 @@ async def run_once(
             verdicts[url] = task
         verdict = await task
         item = Checked(target, verdict)
+        if not manual:
+            item.streak = history.record(conn, target.job_id, target.source_url, verdict)
         logger.info(
             "마감 여부 확인 job=%s %s %s — %s",
             target.job_id,
@@ -209,6 +215,15 @@ def report_lines(result: RunResult) -> list[str]:
         f"확인 {len(result.checked)}건 · 모집 중 {result.count(OPEN)} · 마감 {result.closed}"
         f" · 모르겠음 {result.count(UNKNOWN)}"
     ]
+    unknowns = [item.streak for item in result.checked if item.verdict.status == UNKNOWN]
+    recorded = [streak for streak in unknowns if streak is not None]
+    if recorded:
+        fresh = sum(streak.count == 1 for streak in recorded)
+        long = sum(streak.days >= LONG_UNKNOWN_DAYS for streak in recorded)
+        lines.append(
+            f"모르겠음 중 처음 {fresh} · 지난 바퀴부터 이어짐 {len(recorded) - fresh}"
+            f" (그중 {LONG_UNKNOWN_DAYS}일 넘음 {long})"
+        )
     if result.reason:
         lines.append(f"멈춤: {result.reason}")
     elif not result.finished:

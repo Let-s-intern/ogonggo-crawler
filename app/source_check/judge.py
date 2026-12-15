@@ -10,10 +10,17 @@
 | 상세 주소가 사이트 첫 화면으로 돌아갔다 | 마감 |
 | 200 이고 공고 제목이 보이며 마감 문구가 없다 | 모집 중 |
 | 200 인데 제목이 안 보이거나 마감 문구가 있다 | AI 에게 묻는다 |
+| 화면 글자가 없는 작은 오류 화면이 알림창으로 마감·삭제 문구를 띄운다 | 마감 |
 | 그 밖의 4xx, 5xx, 시간 초과, 연결 실패, 봇 확인, robots 차단, 로그인 화면 | 모르겠음 |
 
 마감 문구만 보고 마감하지 않는 이유는 목록 탭("마감된 공고 보기")이나 "충원 시 마감" 같은 안내가
 모집 중인 공고에도 흔히 있어서다. 문구는 AI 에게 물을지를 가르는 데만 쓴다.
+
+알림창만은 예외다 (2026-12-15, LC-3756). 고용24 는 내려간 공고를 404 가 아니라 200 에 빈 화면을
+주고 `alert('구인정보를 확인할 수 없습니다.')` 뒤 `history.back()` 으로 돌려보낸다. 화면 글자가
+없으니 목록 탭 같은 오해가 끼어들 자리가 없고, 브라우저로 다시 열어도 뒤로 가 버려 빈 화면만 남는다.
+그래서 화면 글자가 없는 작은 페이지가 `alert(` 로 마감 문구를 띄우면 마감으로 본다. 그 밖의 알림창
+문구는 AI 에게 본문과 함께 넘긴다.
 
 본문 글자가 너무 적으면 자바스크립트로 그리는 화면이라 보고 브라우저로 한 번 더 연다.
 """
@@ -57,6 +64,10 @@ SOURCE_CHECK = "source_check"
 MIN_TEXT = 300
 # AI 에게 보내는 본문 글자 수 상한
 MAX_PROMPT_TEXT = 6000
+# AI 에게 본문 앞에 붙여 보내는 알림창 문구 수 상한
+MAX_PROMPT_MESSAGES = 3
+# 알림창만으로 마감하는 페이지 크기 상한. 고용24 의 없는 공고 화면은 1KB 남짓이다
+MAX_ALERT_PAGE = 20_000
 
 _GONE_STATUS = (404, 410)
 
@@ -66,11 +77,21 @@ _CLOSED_PHRASES = re.compile(
     r"|(마감|종료|삭제|만료)\s*된\s*(공고|채용|포지션|모집)"
     r"|존재하지\s*않는\s*(공고|페이지|채용|포지션)"
     r"|(페이지|공고|채용\s*정보|포지션)\s*[을를]\s*찾을\s*수\s*없"
+    r"|(구인|채용|공고|모집)\s*정보\s*[을를이가]?\s*(찾을|확인할|조회할)\s*수\s*없"
     r"|no\s+longer\s+(available|accepting|open|active)"
     r"|(position|job|posting)\s+(has\s+been\s+)?(closed|filled|expired|removed)"
     r"|(job|page|posting)\s+not\s+found",
     re.IGNORECASE,
 )
+
+# 알림창 문구. `alert('…')` 의 첫 글자 인자, 또는 이름에 msg·message 가 든 변수에 넣는 글자
+_SCRIPT_MESSAGE = re.compile(
+    r"""(?:\balert\s*\(\s*|\b\w*(?:msg|message)\w*\s*=\s*)"""
+    r"""(?P<quote>['"`])(?P<text>(?:\\.|(?!(?P=quote)).){1,300})(?P=quote)""",
+    re.IGNORECASE,
+)
+_ALERT_CALL = re.compile(r"\balert\s*\(")
+_BR_TAG = re.compile(r"<br\s*/?[^>]*>", re.IGNORECASE)
 
 # 이런 주소로 돌아가면 마감이 아니라 로그인이 필요한 화면이다
 _LOGIN_PATH = re.compile(r"login|signin|sign-in|sign_in|auth", re.IGNORECASE)
@@ -147,6 +168,10 @@ async def judge(
         return redirected
 
     text = visible_text(result.text)
+    messages = script_messages(result.text)
+    alerted = _alert_verdict(result.text, text, messages)
+    if alerted is not None:
+        return alerted
     if len(text) < MIN_TEXT and renderer is not None:
         try:
             rendered = await renderer.fetch(url)
@@ -158,12 +183,47 @@ async def judge(
                 return redirected
             result = rendered
             text = visible_text(rendered.text)
+            messages = messages or script_messages(rendered.text)
 
     if not text.strip():
+        if messages:
+            return Verdict(UNKNOWN, f"페이지에 글자가 없다(알림창: {messages[0][:80]})")
         return Verdict(UNKNOWN, "페이지에 글자가 없다")
     if shows_title(text, title) and not _CLOSED_PHRASES.search(text):
         return Verdict(OPEN, "제목이 보이고 마감 문구가 없다")
+    if messages:
+        alerts = " ".join(f"[알림창] {message}" for message in messages[:MAX_PROMPT_MESSAGES])
+        text = f"{alerts} {text}"
     return await _ask(conn, url, result, text, title=title, company=company, settings=settings)
+
+
+def script_messages(html: str) -> list[str]:
+    """스크립트가 알림창으로 띄우는 문구. `alert('…')` 와 `msg = '…'` 처럼 메시지 변수에 넣는
+    글자다.
+
+    줄바꿈 태그(`<br/>`)와 이스케이프는 걷고, 같은 문구는 한 번만 남긴다.
+    """
+    found: list[str] = []
+    for match in _SCRIPT_MESSAGE.finditer(html):
+        message = _BR_TAG.sub(" ", match.group("text")).replace("\\n", " ")
+        message = " ".join(message.replace("\\'", "'").replace('\\"', '"').split())
+        if message and message not in found:
+            found.append(message)
+    return found
+
+
+def _alert_verdict(html: str, text: str, messages: list[str]) -> Verdict | None:
+    """화면 글자가 없는 작은 오류 화면이 알림창으로 마감·삭제를 알리면 마감이다.
+
+    글자가 없고, `alert(` 를 부르고, 페이지가 작을 때만 본다. 자바스크립트로 그리는 화면의 껍데기도
+    글자가 없지만 번들 안 안내 문구(`notFoundMessage = "…"`)를 띄우는 것은 아니라서다.
+    """
+    if text.strip() or len(html) > MAX_ALERT_PAGE or not _ALERT_CALL.search(html):
+        return None
+    for message in messages:
+        if _CLOSED_PHRASES.search(message):
+            return Verdict(CLOSED, f"알림창: {message[:120]}")
+    return None
 
 
 def visible_text(html: str) -> str:
