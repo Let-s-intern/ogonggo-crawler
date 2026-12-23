@@ -126,6 +126,15 @@ def name_key(name: str) -> str:
     return "".join(char for char in text if char.isalnum())
 
 
+def resolved_key_sql(name_sql: str) -> str:
+    """회사명을 읽는 SQL 식을 대표 이름의 비교 키로 바꾼다. 빈 이름의 키는 NULL이다."""
+    key = f"nullif(company_key({name_sql}), '')"
+    return (
+        "coalesce((SELECT company_key(ca.name) FROM company_aliases ca"
+        f" WHERE ca.alias_key = {key}), {key})"
+    )
+
+
 def resolve(conn: sqlite3.Connection, name: str) -> str:
     """입력된 이름의 대표 이름. 오공고로 나가는 회사명은 모두 이 함수를 지난다 (LC-3733).
 

@@ -77,6 +77,8 @@ def _sent_words(result: spring.DeliveryResult) -> str:
         return "오공고가 거절했다: " + "; ".join(
             error.split(": ", 1)[-1] for error in result.errors
         )
+    if result.duplicates:
+        return "같은 원문 공고를 이미 보내서 건너뛰었다"
     return "보낼 공고가 없다. 이미 보낸 공고다"
 
 

@@ -28,7 +28,7 @@ from typing import Any
 import httpx
 import pytest
 
-from app import db
+from app import companies, db
 from app.classify import gate
 from app.classify.batch import ClassifyProgress, classify_pending
 from app.config import Settings
@@ -502,6 +502,10 @@ async def test_골라_보내기로_교체할_때도_원문을_보낸다(
         "INSERT INTO spring_deliveries (source_url, spring_job_id, status) VALUES (?, 9, 'sent')",
         (source_url,),
     )
+    conn.execute(
+        "INSERT INTO spring_deliveries (source_url, spring_job_id, status)"
+        " VALUES ('https://www.x/1', 8, 'sent')"
+    )
     seen = mock(
         lambda request: httpx.Response(200, json={"status": 200, "data": None}), monkeypatch
     )
@@ -510,6 +514,7 @@ async def test_골라_보내기로_교체할_때도_원문을_보낸다(
 
     assert result.replaced == 1
     assert seen[0].method == "PUT"
+    assert seen[0].url.path == "/api/v1/internal/jobs/9"
     assert json.loads(seen[0].content)["sourceHtml"] == "<p>원문</p>"
 
 
@@ -716,6 +721,52 @@ async def test_www_만_다른_주소의_공고는_회사가_달라도_보내지_
     assert result.sent == 0
     assert len(seen) == 1
     assert delivery(conn, again) is None
+
+
+@pytest.mark.parametrize(
+    ("source_url", "duplicate_url", "company", "duplicate_company"),
+    [
+        (
+            "https://www.2359.co.kr/job_posting/QOGnT54y",
+            "https://2359.co.kr/job_posting/QOGnT54y",
+            "(주)이삼오구",
+            "이삼오구 코리아",
+        ),
+        (
+            "https://thefounders.kr/job_posting/JvSCU257",
+            "https://thefounders.careers/job_posting/JvSCU257",
+            "더파운더즈",
+            "THE FOUNDERS",
+        ),
+    ],
+)
+@pytest.mark.parametrize("previously_sent", [False, True])
+async def test_골라_보내기는_주소만_다른_중복을_등록하지_않는다(
+    conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+    source_url: str,
+    duplicate_url: str,
+    company: str,
+    duplicate_company: str,
+    previously_sent: bool,
+) -> None:
+    companies.ensure(conn, "THE FOUNDERS", None)
+    companies.merge(conn, "THE FOUNDERS", "더파운더즈")
+    add_job(conn, 1, company_name=company)
+    move_url(conn, 1, source_url)
+    add_job(conn, 2, company_name=duplicate_company)
+    move_url(conn, 2, duplicate_url)
+    seen = mock(lambda request: created(1), monkeypatch)
+    if previously_sent:
+        await spring.deliver_ids(conn, [1], settings=SETTINGS)
+
+    result = await spring.deliver_ids(conn, [2] if previously_sent else [1, 2], settings=SETTINGS)
+
+    assert (result.sent, result.duplicates) == (int(not previously_sent), 1)
+    assert [(request.method, json.loads(request.content)["sourceUrl"]) for request in seen] == [
+        ("POST", source_url)
+    ]
+    assert delivery(conn, duplicate_url) is None
 
 
 @pytest.mark.parametrize(
