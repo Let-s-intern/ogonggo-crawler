@@ -10,6 +10,7 @@
     <p class="text-sm text-slate-700">
       고른 공고 {{ picked }}건 중 <span class="state-ok">{{ result.sent }}건 새로 보냄</span>,
       <span class="state-ok">{{ result.replaced }}건 오공고 값 바꿈</span>,
+      {% if result.duplicates %}<span class="state-idle">{{ result.duplicates }}건 중복으로 건너뜀</span>,{% endif %}
       <span class="{% if result.failed %}state-bad{% else %}state-idle{% endif %}">{{ result.failed }}건 실패</span>
     </p>
     {% if result.errors %}

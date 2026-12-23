@@ -222,6 +222,22 @@ def test_이미_보낸_공고는_오공고_id_로_교체한다(
     assert (row["status"], row["spring_job_id"]) == ("sent", 7)
 
 
+def test_중복_원문을_건너뛴_결과를_패널과_일괄_전송_화면에_표시한다(
+    client: TestClient, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conn.execute("UPDATE normalized_jobs SET source_url = 'https://www.x/2' WHERE id = 1")
+    seen = oggonggo(monkeypatch)
+
+    panel = client.post("/ui/review/jobs/1/send")
+    batch = client.post("/ui/review/send", data={"raw_job_id": ["1", "2"]})
+
+    assert "같은 원문 공고를 이미 보내서 건너뛰었다" in panel.text
+    assert "1건 중복으로 건너뜀" in batch.text
+    assert [(request.method, request.url.path) for request in seen] == [
+        ("PUT", "/api/v1/internal/jobs/7")
+    ]
+
+
 def test_크롤러가_모르는_오공고_공고는_원문_주소로_찾아_교체한다(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

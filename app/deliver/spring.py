@@ -44,13 +44,14 @@
   주소에 들어 같은 공고가 주소만 바꿔 다시 들어왔고, 회사가 같은 공고를 번호만 바꿔 두 번 올리거나
   AI 가 공고를 나누며 같은 직무를 두 번 낸 일도 있었다. 나눈 직무 이름을 함께 보는 것은 한 공고에서
   직무 이름만 다른 공고(응급의학과·안과)를 살리려는 것이다. 제목이 다른 두 페이지에 같은 직무가
-  실린 것(현대백화점 권역 공고와 통합 공고)은 가리지 못한다. 골라 보내기는 막지 않는다.
+  실린 것(현대백화점 권역 공고와 통합 공고)은 가리지 못한다. 회사·제목·마감·직무 비교는 자동
+  전송에 적용한다.
   회사·모회사는 `(주)`·`㈜`·`주식회사` 를 걷고 견주고, 주소가 `http`·`https` 와 `www.` 만 다른
   공고는 회사·제목과 상관없이 같은 공고다 (2026-11-18). 이삼오구가 `www.2359.co.kr` 의
   `(주)이삼오구` 와 `2359.co.kr` 의 `이삼오구` 두 사이트로 등록돼 같은 공고가 두 번 갔다.
   같은 회사(오공고에 보이는 이름)의 공고는 도메인만 달라도 경로·쿼리가 같으면 같은 공고다
   (2026-11-18, LC-3645). 바이트랩·더파운더즈·피알앤디가 채용 솔루션 주소와 자체 도메인 두 사이트로
-  등록돼 같은 공고 번호가 두 번 갔다
+  등록돼 같은 공고 번호가 두 번 갔다. 주소 비교는 자동과 골라 보내기 양쪽의 새 등록에 적용한다.
 
 ## 원문 HTML 도 보낸다 (2026-10-13, LC-3456)
 
@@ -167,7 +168,7 @@ class DeliveryResult:
     failed: int = 0
     # 이미 보낸 공고를 지금 값으로 바꾼 수. 골라 보내기만 교체한다
     replaced: int = 0
-    # 이미 보낸 공고와 같아 건너뛴 수 (`DUPLICATE_SQL`). 한 번에 함께 골라진 같은 공고만 여기 든다
+    # 후보를 고른 뒤 이미 보낸 공고와 같아 건너뛴 수
     duplicates: int = 0
     reason: str = ""
     errors: list[str] = field(default_factory=list)
@@ -342,22 +343,24 @@ _MIN_PATH = 8
 # 도메인만 다르고 경로가 같은, 같은 회사의 공고를 이미 보냈다 (2026-11-18, LC-3645). 바이트랩은
 # `bitelab.ninehire.site` 와 `bitelab.co.kr`, 피알앤디는 `career.heydealer.com` 과 `prnd.co.kr` 두
 # 사이트로 등록돼 같은 공고 번호가 두 번 갔다. 피알앤디는 그사이 제목까지 바뀌어 제목은 보지 않는다.
-# 회사는 오공고에 보이는 이름(회사, 없으면 모회사)을 법인 표기를 걷고 견준다
-_SHOWN_COMPANY = "company_key(coalesce({alias}.company_name, {alias}.parent_company_name))"
+# 전송할 때와 같이 회사명 또는 모회사명의 별칭을 대표 이름으로 바꿔 견준다
+_SHOWN_COMPANY = "coalesce(nullif(trim({alias}.company_name), ''), {alias}.parent_company_name)"
 _SAME_PATH = f"""EXISTS (
     SELECT 1 FROM spring_deliveries sp
       JOIN normalized_jobs s ON s.source_url = sp.source_url
      WHERE {URL_PATH_SQL.format(url="sp.source_url")} = {URL_PATH_SQL.format(url="n.source_url")}
        AND length({URL_PATH_SQL.format(url="n.source_url")}) >= {_MIN_PATH}
        AND sp.status = 'sent' AND sp.source_url != n.source_url
-       AND {_SHOWN_COMPANY.format(alias="s")} = {_SHOWN_COMPANY.format(alias="n")})"""
+       AND {companies.resolved_key_sql(_SHOWN_COMPANY.format(alias="s"))}
+         = {companies.resolved_key_sql(_SHOWN_COMPANY.format(alias="n"))})"""
+
+_URL_DUPLICATE_SQL = f"({_SAME_URL} OR {_SAME_PATH})"
 
 DUPLICATE_SQL = (
     "("
     + " OR ".join(
         (
-            _SAME_URL,
-            _SAME_PATH,
+            _URL_DUPLICATE_SQL,
             _same_posting("s.company_name IS NULL AND n.company_name IS NULL"),
             _same_posting(
                 "s.company_name IN (SELECT value FROM json_each(company_forms(n.company_name)))"
@@ -574,6 +577,7 @@ async def deliver_ids(
 
     사람이 골라 누른 것이라 켜기·끄기, 시도 상한, 마감 여부를 보지 않는다. 오공고가 마감을
     거절하면 그 사유가 실패로 남는다. 이미 보낸 공고는 지금 값으로 교체한다 (2026-10-02 결정).
+    새로 등록할 때는 이미 보낸 원문과 주소를 비교해 중복을 건너뛴다.
     """
     resolved = settings or get_settings()
     config = store.read_config(conn)
@@ -610,12 +614,16 @@ async def deliver_ids(
             transport=transport,
         ) as client:
             for row in rows:
+                if row["sent_job_id"] is None and _duplicate(conn, int(row["id"]), url_only=True):
+                    result.duplicates += 1
+                    continue
                 await _deliver_one(conn, client, row, result, replace=True)
         logger.info(
-            "오공고 전송(골라 보냄): 등록 %s건, 교체 %s건, 실패 %s건",
+            "오공고 전송(골라 보냄): 등록 %s건, 교체 %s건, 실패 %s건, 중복 %s건",
             result.sent,
             result.replaced,
             result.failed,
+            result.duplicates,
         )
         return result
     finally:
@@ -983,9 +991,10 @@ async def _replace(
     result.errors.append(f"{source_url}: {error}")
 
 
-def _duplicate(conn: sqlite3.Connection, normalized_id: int) -> bool:
+def _duplicate(conn: sqlite3.Connection, normalized_id: int, *, url_only: bool = False) -> bool:
+    condition = _URL_DUPLICATE_SQL if url_only else DUPLICATE_SQL
     row = conn.execute(
-        f"SELECT {DUPLICATE_SQL} AS duplicate FROM normalized_jobs n WHERE n.id = ?",
+        f"SELECT {condition} AS duplicate FROM normalized_jobs n WHERE n.id = ?",
         (normalized_id,),
     ).fetchone()
     return bool(row and row["duplicate"])
