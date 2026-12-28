@@ -8,43 +8,74 @@
 
 | 자리 | 인정하는 말 |
 |---|---|
-| 제목·본문 (`says`) | 상시모집, 상시채용, 채용 시 마감, 충원 시까지, open until filled |
-| 마감일 칸·정보 칸 (`is_deadline_label`) | 위의 말과 상시 접수, 상시 지원, 수시채용, 마감일 없음 |
+| 제목·본문 (`says`) | 상시모집, 채용 시 마감, open until filled, hiring on a rolling basis |
+| 마감일 칸·정보 칸 (`is_deadline_label`) | 위의 말과 상시 접수, 수시채용, 마감일 없음, year-round |
 
 뒤의 말은 칸에 그 말만 적혔을 때만 본다. 본문에서는 `교육비 상시 지원`, 회사 채용 방식을 소개하는
 `수시채용` 처럼 다른 뜻으로 쓰인다. `상시`·`수시` 한 단어는 마감일 칸에서만 본다 — 정보 칸에서는
 무엇이 상시인지 알 수 없다.
 
-본문의 `채용 시 마감` 은 같은 줄에 날짜가 있으면 보지 않는다. `12/31까지 (채용 시 마감)` 은 마감일이
-있는 공고다.
+영어로만 적는 공고도 같은 표로 읽는다. 나인하이어 영어 화면은 `상시 모집` 을 `Year-round`, `채용 시
+마감` 을 `Open until filled` 로 적는다. `Year-round` 는 본문에서 근무 기간으로, `Open-ended` 는 정보
+칸에서도 무기한 계약으로 쓰여 각각 칸과 마감일 칸에서만 본다.
+
+본문의 `채용 시 마감` 과 영어 표현은 같은 줄에 날짜가 있으면 보지 않는다.
+`12/31까지 (채용 시 마감)` 은 마감일이 있는 공고다.
 """
 
 from __future__ import annotations
 
 import re
 
-_ALWAYS = r"상시\s*(?:모집|채용)"
+# 개인정보 안내의 `상시 모집 목적의 인재풀 등록` 은 이 공고의 말이 아니다
+_ALWAYS = r"상시\s*(?:모집|채용)(?!\s*목적)"
 # `채용 시 마감`, `충원시까지`, `모집 완료 시 마감`. `채용 시 마감될 수 있습니다` 는 마감일이 있는
 # 공고의 조기 마감 안내이고 `채용 시 마감일` 은 다른 말이다
 _FILLED = r"(?:채용|충원|모집|선발)\s*(?:완료\s*)?시\s*(?:까지|마감(?!일|\s*[될할]\s*수))"
-_FILLED_EN = r"until\s+(?:(?:the\s+)?(?:position|role)\s+(?:is\s+)?)?filled"
+_ROLE_EN = r"(?:(?:the|this|all|a)\s+)?(?:(?:open|right|suitable)\s+)?"
+_FILLED_EN = (
+    rf"until\s+filled|(?:until|when|once)\s+{_ROLE_EN}(?:positions?|roles?|vacanc(?:y|ies))\s+"
+    r"(?:(?:is|are|has\s+been|have\s+been)\s+)?filled"
+    rf"|until\s+(?:we\s+)?(?:fill|find|hire)\s+{_ROLE_EN}(?:position|role|candidate|person)"
+    rf"|until\s+{_ROLE_EN}(?:candidate|person)\s+is\s+(?:found|hired|selected)"
+    r"|until\s+(?:the\s+)?(?:recruitment|hiring)\s+is\s+completed?"
+)
+# 본문에서도 채용 이야기로만 쓰이는 영어
+_ALWAYS_EN = (
+    r"(?:applica|candidate|hir|recruit)\w*\b[^.\n]{0,60}\bon\s+a\s+rolling\s+basis"
+    r"|no\s+(?:(?:fixed|set|specific)\s+)?(?:application\s+deadline|closing\s+date)"
+)
 
 _ALWAYS_TEXT = re.compile(
     rf"{_ALWAYS}|(?:서류|지원서|입사\s*지원|원서|이력서)\s*(?:는\s*)?상시\s*접수"
 )
-_FILLED_TEXT = re.compile(rf"{_FILLED}|{_FILLED_EN}", re.IGNORECASE)
-_DATE = re.compile(r"\d{1,4}\s*[./\-년월]\s*\d{1,2}")
+_FILLED_TEXT = re.compile(rf"{_FILLED}|{_FILLED_EN}|{_ALWAYS_EN}", re.IGNORECASE)
+_MONTH = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
+    r"|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?"
+)
+_DATE = re.compile(
+    rf"\d{{1,4}}\s*[./\-년월]\s*\d{{1,2}}|\b{_MONTH}\s+\d{{1,2}}"
+    rf"|\b\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH}",
+    re.IGNORECASE,
+)
 
 _WORDS = (
     rf"(?:{_ALWAYS}|상시\s*(?:접수|지원)|수시\s*(?:모집|채용|접수|지원)|{_FILLED}"
     r"|(?:별도\s*)?마감(?:일|\s*기한)?\s*(?:이\s*)?없음"
-    rf"|(?:open\s+)?{_FILLED_EN}|always\s+open|open[\s-]ended|rolling(?:\s+basis)?)"
+    rf"|(?:open\s+)?(?:{_FILLED_EN})|{_ALWAYS_EN}|always\s+(?:open|hiring)"
+    # 본문의 `ongoing recruitment` 는 채용 담당자가 맡을 업무일 수 있어 칸에서만 본다
+    r"|(?:year[\s-]round|ongoing|continuous|rolling)\s+(?:recruitment|recruiting|hiring)"
+    r"|year[\s-]round|(?:(?:open\s+)?on\s+a\s+)?rolling(?:\s+basis)?|until\s+further\s+notice|no\s+deadline)"
 )
-_NAME = r"(?:(?:(?:모집|접수|지원|채용)?\s*마감일?|(?:모집|접수|지원|채용)\s*기간)\s*[:：]?\s*)?"
+_NAME = (
+    r"(?:(?:(?:모집|접수|지원|채용)?\s*마감일?|(?:모집|접수|지원|채용)\s*기간"
+    r"|(?:(?:application|recruitment|hiring)\s+)?(?:deadline|period)|closing\s+date)\s*[:：]?\s*)?"
+)
 _LABEL = re.compile(
     rf"{_NAME}{_WORDS}(?:\s*\(\s*{_WORDS}\s*\)|\s*[,/·]\s*{_WORDS})?", re.IGNORECASE
 )
-_BARE = re.compile(rf"{_NAME}(?:상시|수시)")
+_BARE = re.compile(rf"{_NAME}(?:상시|수시|open[\s-]ended|ongoing|none)", re.IGNORECASE)
 _PERIOD = re.compile(r"\s*[~〜]\s*")
 
 # `normalized_jobs n` 한 행의 수집 원문이 상시 모집이라고 말하는가. 사이트의 마감일 칸·제목·본문을

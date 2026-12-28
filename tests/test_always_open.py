@@ -29,6 +29,11 @@ SELECTORS = DetailSelectors(
         "모집 완료 시 마감",
         "Open until filled",
         "until the position is filled",
+        "This posting closes once the role has been filled.",
+        "We accept applications until we find the right candidate.",
+        "Applications are reviewed on a rolling basis.",
+        "We hire Engineering talent on a rolling basis.",
+        "There is no closing date for this role.",
     ],
 )
 def test_제목과_본문에서_읽는_말(text: str) -> None:
@@ -47,6 +52,15 @@ def test_제목과_본문에서_읽는_말(text: str) -> None:
         "채용 시 마감일은 공지합니다",
         "2026.12.31 (채용 시 마감)",
         "~ 12/31, 충원 시 마감",
+        "상시 모집 목적의 인재풀(DB) 등록",
+        "Apply by Dec 31, 2026 or until filled",
+        "Open until 31 January or until the position is filled",
+        "Support customers year-round",
+        "Lead ongoing recruitment for the sales team",
+        "Open-ended contract",
+        "Submit the forms once filled",
+        "Ship releases on a rolling basis",
+        "No deadline pressure",
     ],
 )
 def test_제목과_본문에서_읽지_않는_말(text: str) -> None:
@@ -56,7 +70,8 @@ def test_제목과_본문에서_읽지_않는_말(text: str) -> None:
 @pytest.mark.parametrize(
     "text",
     ["상시 지원", "상시 접수", "수시채용", "마감일 없음", "채용 시 마감", "상시채용 (채용 시 마감)"]
-    + ["마감일: 상시 모집", "Until filled", "Rolling basis", "Open-ended"],
+    + ["마감일: 상시 모집", "Year-round", "Open until filled", "OPEN UNTIL FILLED", "Rolling basis"]
+    + ["Deadline: until filled", "Always open", "Ongoing recruitment", "No deadline"],
 )
 def test_칸에_그_말만_적히면_읽는다(text: str) -> None:
     assert always_open.is_deadline_label(text)
@@ -64,10 +79,13 @@ def test_칸에_그_말만_적히면_읽는다(text: str) -> None:
 
 
 def test_상시_한_단어는_마감일_칸에서만_읽는다() -> None:
-    assert not always_open.is_deadline_label("상시")
+    for word in ("상시", "Open-ended", "Ongoing"):
+        assert not always_open.is_deadline_label(word)
+        assert always_open.open_deadline(word)
     assert always_open.open_deadline("상시")
     assert always_open.open_deadline("2026-12-01 ~ 상시")
     assert not always_open.open_deadline("2026-12-31 상시채용")
+    assert not always_open.open_deadline("Dec 31, 2026 (open until filled)")
     assert not always_open.open_deadline("")
 
 
@@ -84,7 +102,7 @@ def record(detail: DetailParseResult, date: str = "") -> dict[str, str]:
     return raw_record(ListItem(index=0, title="개발자", link="https://x/1", date=date), detail)
 
 
-@pytest.mark.parametrize("label", ["상시 모집", "채용 시 마감"])
+@pytest.mark.parametrize("label", ["상시 모집", "채용 시 마감", "Year-round", "Open until filled"])
 def test_본문_밖_정보_칸의_말을_마감일_칸에_싣는다(label: str) -> None:
     detail = page(f"<span>정규직</span><span>{label}</span>")
 
