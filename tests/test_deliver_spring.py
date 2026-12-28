@@ -309,8 +309,8 @@ async def test_자동_전송은_기본_정보와_모집_조건이_다_찬_공고
 ) -> None:
     """2026-09-18 결정. 최소 경력 연수·모집 인원·모회사는 비어도 된다.
 
-    상시 채용처럼 마감일이 빈 공고는 품질 검사에 걸려 확인 필요로 간다 (2026-10-21,
-    `app/classify/gate.py`). 사람이 골라 보낸다.
+    마감일이 빈 공고는 품질 검사에 걸려 확인 필요로 간다 (2026-10-21, `app/classify/gate.py`).
+    사람이 골라 보낸다.
     """
     add_job(conn, 1, industry=None)
     add_job(conn, 2, region="")
@@ -322,6 +322,28 @@ async def test_자동_전송은_기본_정보와_모집_조건이_다_찬_공고
 
     assert result.sent == 1
     assert [json.loads(request.content)["sourceUrl"] for request in seen] == [optional_empty]
+
+
+async def test_원문에_상시모집이라고_적힌_공고는_마감일이_없어도_자동으로_보낸다(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-27 결정. 오공고는 상시 채용에 마감 일시가 있으면 받지 않는다."""
+    empty = {
+        "recruitment_type": "ALWAYS_OPEN",
+        "recruitment_end_at": None,
+        "auto_close_enabled": "false",
+    }
+    always_open = add_job(conn, 1, site_title="[상시모집] 백엔드 개발자", **empty)
+    add_job(conn, 2, **empty)
+    seen = mock(lambda request: created(1), monkeypatch)
+
+    assert spring.pending_count(conn, spring.local_now(SETTINGS)) == 1
+    result = await spring.deliver_pending(conn, settings=SETTINGS)
+
+    assert result.sent == 1
+    [body] = [json.loads(request.content) for request in seen]
+    assert (body["sourceUrl"], body["recruitmentType"]) == (always_open, "ALWAYS_OPEN")
+    assert body.get("recruitmentEndAt") is None
 
 
 async def test_지금_보내기는_필수_칸만_본다(

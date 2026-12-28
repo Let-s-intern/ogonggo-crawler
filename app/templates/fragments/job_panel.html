@@ -181,6 +181,8 @@
               <input type="text" name="{{ field.name }}" value="{{ raw or '' }}"
                      class="mt-0 w-full {% if not shown %}border-amber-400 bg-amber-50{% endif %}">
               {% endif %}
+            {% elif not shown and field.name == "recruitment_end_at" and job.always_open %}
+              상시 채용
             {% elif not shown %}
               <span class="text-amber-600">비어 있음</span>
             {% elif field.kind == "long" %}

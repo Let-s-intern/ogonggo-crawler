@@ -1,6 +1,6 @@
 """공고 폐기. 공고의 행을 비우고 주소를 남겨 다음 수집이 다시 담지 않게 한다.
 
-세 길이 이 함수를 쓴다.
+네 길이 이 함수를 쓴다.
 
 - 운영자가 공고 목록에서 지운다 (`app/api/review_filter.py`, 2026-10-21, 0061). 지우면 다음 날 같은
   공고가 새 공고로 다시 들어와 같은 것을 여러 번 지웠다
@@ -9,6 +9,8 @@
   필요를 채웠다. 분류가 직군을 정한 뒤에는 애매하지 않다
 - AI 분류가 최소 경력을 대상보다 길게 정한다 (`career_over_ids`, 2026-12-13). 확인 필요에 쌓지 않고
   받지 않는다
+- 제목이 팀장·시니어급이다 (`senior_ids`, 2026-12-28). 수집이 먼저 거르고, 그 전에 들어온 공고와
+  분류가 지은 제목에서 드러난 공고를 여기서 버린다
 
 남긴 주소는 `discarded_jobs` 에 있고 수집은 그 주소를 아는 공고로 본다 (`app/crawler/runner.py` 의
 `_is_known`). 다시 받으려면 그 행을 지운다.
@@ -19,11 +21,12 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterator, Sequence
 
-from app.crawler import target_fields
+from app.crawler import seniority, target_fields
 
 OPERATOR = "operator"
 OFF_TARGET = "off_target"
 CAREER_OVER = "career_over"
+SENIOR = "senior"
 
 # `IN (?, ?, ...)` 에 한 번에 넣을 id 수. SQLite 의 바인딩 개수 상한에 걸리지 않게 끊는다
 _ID_CHUNK = 500
@@ -113,6 +116,12 @@ def career_over_ids(
         (target_fields.MAX_MIN_CAREER_YEARS,),
         raw_job_ids,
     )
+
+
+def senior_ids(conn: sqlite3.Connection, raw_job_ids: Sequence[int] | None = None) -> list[int]:
+    """제목이 팀장·시니어급인 공고. `off_target_ids` 와 같은 규칙이다 — 나뉜 공고는 모든 번호가 그럴
+    때만, 보낸 공고와 직접 추가한 공고는 버리지 않는다."""
+    return _classified_ids(conn, f"NOT {seniority.SENIOR_SQL}", (), raw_job_ids)
 
 
 def _classified_ids(

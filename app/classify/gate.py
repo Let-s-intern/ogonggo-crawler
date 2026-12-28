@@ -16,7 +16,7 @@
 
 | 조건 | 무엇 | 끝내 못 풀면 |
 |---|---|---|
-| `empty_key` | 직무·마감일·고용 형태·경력 구분 중 하나라도 빔. 상시 채용도 본다 | 확인 필요 |
+| `empty_key` | 직무·마감일·고용 형태·경력 구분 중 하나라도 빔 | 확인 필요 |
 | `thin_content` | 공고 내용 여덟 칸(`CONTENT_FIELDS`) 중 넷 이상 빔 | 확인 필요 |
 | `off_target` | 직군이 대상 직군(`app/crawler/target_fields.py`)이 아님 | 전송 제외 |
 | `career_cap` | 경력 공고에 최소 연수(1년 이상)는 있는데 최대 연수(0056)를 모름 | 확인 필요 |
@@ -25,9 +25,12 @@
 원래 전송의 직군 조건(`app/deliver/spring.py` 의 `target_sql`)이 막는다. 사람이 골라 보내는 길은
 막지 않는다.
 
+마감일은 원문에 `상시모집`·`채용 시 마감` 처럼 적혀 있으면 비어도 된다 (2026-12-27 결정,
+`app/normalize/always_open.py`). 적혀 있지 않으면 마감일을 읽지 못한 것일 수 있어 그대로 막는다.
+
 ## 공고마다 두 번까지
 
-다시 돌려도 그대로인 공고가 있다 — 원문에 마감일이 없는 상시 채용, 상한을 말하지 않는 경력 공고.
+다시 돌려도 그대로인 공고가 있다 — 원문이 마감을 말하지 않는 공고, 상한을 말하지 않는 경력 공고.
 그래서 다시 분류한 횟수를 `quality_gate_runs.attempts` 에 세고 `MAX_RECHECKS` 를 넘기지 않는다
 (`migrations/0057`). 처음 걸린 조건은 `reasons`, 마지막 재분류 뒤에도 걸린 조건은 `reasons_after`
 다. 검사가 얼마나 덜어 주는지 이 둘로 센다.
@@ -44,6 +47,7 @@ import sqlite3
 from collections.abc import Sequence
 
 from app.crawler import target_fields
+from app.normalize.always_open import ALWAYS_OPEN_SQL
 
 # 조건 이름과 화면 이름. 이름이 `quality_gate_runs.reasons` 에 그대로 저장된다
 EMPTY_KEY = "empty_key"
@@ -61,10 +65,11 @@ BLOCKING: tuple[str, ...] = (EMPTY_KEY, THIN_CONTENT, CAREER_CAP)
 # 공고 하나를 다시 분류하는 횟수의 상한
 MAX_RECHECKS = 2
 
+DEADLINE = "recruitment_end_at"
 # 1번 조건의 칸
 KEY_FIELDS: tuple[str, ...] = (
     "job_role",
-    "recruitment_end_at",
+    DEADLINE,
     "employment_type",
     "experience_type",
 )
@@ -98,6 +103,15 @@ def _empty(name: str) -> str:
     return f"trim(coalesce(n.{name}, '')) = ''"
 
 
+def no_deadline_sql() -> str:
+    """마감일이 비었는데 원문이 상시 모집이라고 말하지도 않는다. 확인 필요 화면도 쓴다."""
+    return f"({_empty(DEADLINE)} AND NOT {ALWAYS_OPEN_SQL})"
+
+
+def _key_empty(name: str) -> str:
+    return no_deadline_sql() if name == DEADLINE else _empty(name)
+
+
 def content_empty_sql() -> str:
     """공고 내용 여덟 칸 중 빈 칸 수. 확인 필요 화면이 몇 칸 비었는지 적는다."""
     return "(" + " + ".join(f"({_empty(name)})" for name in CONTENT_FIELDS) + ")"
@@ -106,7 +120,7 @@ def content_empty_sql() -> str:
 def blocking_sqls() -> dict[str, str]:
     """확인 필요로 가는 세 조건. 설정을 읽지 않아 연결 없이 만든다. 확인 필요 화면도 쓴다."""
     return {
-        EMPTY_KEY: "(" + " OR ".join(_empty(name) for name in KEY_FIELDS) + ")",
+        EMPTY_KEY: "(" + " OR ".join(_key_empty(name) for name in KEY_FIELDS) + ")",
         THIN_CONTENT: f"{content_empty_sql()} >= {THIN_CONTENT_EMPTY}",
         # 신입이 지원할 수 있는 공고(신입·신입경력·경력 무관)는 최소 경력이 0년이라 보지 않는다.
         # 경력 공고라도 최소 연수가 없으면 통과다. 신입이 지원할 수 없는 최소 연수가 적혀 있는데

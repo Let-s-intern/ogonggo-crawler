@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import pathlib
 import sqlite3
 from collections.abc import Iterator
@@ -44,13 +45,19 @@ def conn(tmp_path: pathlib.Path) -> Iterator[sqlite3.Connection]:
         connection.close()
 
 
-def add(conn: sqlite3.Connection, raw_id: int, part: int = 1, **values: Any) -> int:
+def add(
+    conn: sqlite3.Connection,
+    raw_id: int,
+    part: int = 1,
+    raw: dict[str, str] | None = None,
+    **values: Any,
+) -> int:
     """정규화까지 끝난 공고 한 건. `COMPLETE` 에서 준 칸만 바꾼다."""
     url = f"https://x/{raw_id}"
     conn.execute(
         "INSERT OR IGNORE INTO raw_jobs (id, workflow_id, source_url, raw_data_json, content_hash)"
-        " VALUES (?, 1, ?, '{}', ?)",
-        (raw_id, url, f"hash{raw_id}"),
+        " VALUES (?, 1, ?, ?, ?)",
+        (raw_id, url, json.dumps(raw or {}, ensure_ascii=False), f"hash{raw_id}"),
     )
     row = {**COMPLETE, **values}
     names = ", ".join(row)
@@ -76,11 +83,36 @@ def test_any_of_the_four_key_fields_empty_is_caught(conn: sqlite3.Connection, na
     assert reasons(conn, add(conn, 1, **{name: None})) == [EMPTY_KEY]
 
 
-def test_an_always_open_posting_without_a_deadline_is_caught_too(
-    conn: sqlite3.Connection,
+@pytest.mark.parametrize(
+    ("raw", "caught"),
+    [
+        # 원문이 상시 모집이라고 말하면 마감일이 없어도 통과다 (2026-12-27 결정)
+        ({"body": "접수 기간: 상시모집"}, False),
+        ({"title": "[상시 채용] 백엔드 개발자"}, False),
+        ({"recruitment_end_at": "상시채용"}, False),
+        # 날짜 없이 뽑을 때까지 받는 공고도 같다 (2026-12-28 결정)
+        ({"recruitment_end_at": "채용 시 마감"}, False),
+        ({"recruitment_end_at": "2026-12-01 ~ 수시"}, False),
+        ({"body": "접수 기간\n충원 시까지"}, False),
+        # 같은 줄에 날짜가 있으면 마감일을 읽지 못한 것이다
+        ({"body": "12월 31일까지 (채용 시 마감)"}, True),
+        # 말하지 않으면 마감일을 읽지 못한 것일 수 있다
+        ({}, True),
+        ({"body": "상시 근로자 50인 이상, 수시채용"}, True),
+        # 페이지 전체 글에는 메뉴의 `상시채용` 이 섞인다
+        ({"body": "백엔드 개발", "source_text": "공개채용 상시채용"}, True),
+    ],
+)
+def test_a_posting_without_a_deadline_passes_only_when_the_source_says_always_open(
+    conn: sqlite3.Connection, raw: dict[str, str], caught: bool
 ) -> None:
-    """AI 가 상시 채용으로 잘못 읽었을 수 있다 (2026-10-21 사용자 결정)."""
-    raw_id = add(conn, 1, recruitment_end_at=None, recruitment_type="ALWAYS_OPEN")
+    raw_id = add(conn, 1, raw=raw, recruitment_end_at=None, recruitment_type="ALWAYS_OPEN")
+
+    assert reasons(conn, raw_id) == ([EMPTY_KEY] if caught else [])
+
+
+def test_always_open_text_does_not_excuse_the_other_key_fields(conn: sqlite3.Connection) -> None:
+    raw_id = add(conn, 1, raw={"body": "상시모집"}, recruitment_end_at=None, job_role=None)
 
     assert reasons(conn, raw_id) == [EMPTY_KEY]
 

@@ -311,6 +311,29 @@ def test_품질_검사에_걸린_공고는_확인_필요에_사유와_함께_보
     assert "정상 대기" in checked
 
 
+def test_상시모집이라고_적힌_공고는_마감일이_없어도_확인_필요가_아니다(
+    client: TestClient, conn: sqlite3.Connection
+) -> None:
+    add_job(conn, 901, "상시모집 공고", end_at=None)
+    add_job(conn, 902, "마감 모르는 공고", end_at=None)
+    add_job(conn, 903, "마감 있는 공고")
+    conn.execute(
+        "UPDATE raw_jobs SET raw_data_json = ? WHERE id IN (901, 903)",
+        ('{"body": "상시 모집"}',),
+    )
+
+    assert titles(client, view="check", reason="no_deadline") >= {"마감 모르는 공고"}
+    assert "상시모집 공고" not in titles(client, view="check")
+    html = client.get("/ui/review").text
+    assert "상시 채용" in row_of(html, "상시모집 공고")
+    assert "상시 채용" not in row_of(html, "마감 모르는 공고")
+    assert "2099-12-31" in row_of(html, "마감 있는 공고")
+    assert "상시 채용" not in row_of(html, "마감 있는 공고")
+    job_id = conn.execute("SELECT id FROM normalized_jobs WHERE raw_job_id = 901").fetchone()["id"]
+    panel = client.get(f"/ui/review/jobs/{job_id}/panel").text
+    assert "상시 채용" in panel
+
+
 # 확인 사유로 거르기 (2026-10-22) ---------------------------------------------------
 
 

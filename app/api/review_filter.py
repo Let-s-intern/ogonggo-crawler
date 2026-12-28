@@ -138,7 +138,7 @@ CHECK_REASONS: dict[str, tuple[str, str]] = {
     ),
     "no_title": ("제목 없음", _missing(_blank("title"))),
     "no_job_role": ("직무 없음", _missing(_blank("job_role"))),
-    "no_deadline": ("마감일 없음", _missing(_blank("recruitment_end_at"))),
+    "no_deadline": ("마감일 없음", _missing(gate.no_deadline_sql())),
     "no_employment_type": ("고용 형태 없음", _missing(_blank("employment_type"))),
     "no_experience_type": ("경력 구분 없음", _missing(_blank("experience_type"))),
     "no_education_level": ("학력 없음", _missing("n.education_level IS NULL")),

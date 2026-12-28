@@ -63,6 +63,7 @@ from app.api.ui import display_zone, render, render_page
 from app.classify import gate, refill
 from app.classify.store import read_classification
 from app.crawler.images import MAX_IMAGES
+from app.normalize.always_open import ALWAYS_OPEN_SQL
 from app.normalize.engine import read_raw
 
 router = APIRouter(tags=["ui"], include_in_schema=False)
@@ -90,6 +91,7 @@ _COLUMNS = f"""
            n.recruitment_type AS recruitment_type,
            r.crawled_at AS crawled_at,
            w.name AS workflow_name,
+           {ALWAYS_OPEN_SQL} AS always_open,
            {gate.content_empty_sql()} AS content_empty,
            {SENT_SQL} AS sent,
            {REASON_COLUMNS}
@@ -297,6 +299,7 @@ def _panel_row(conn: sqlite3.Connection, normalized_id: int) -> sqlite3.Row | No
         f"""
         SELECT n.*, w.name AS workflow_name, w.kind AS workflow_kind, r.crawled_at AS crawled_at,
                COALESCE(sub.logo_url, par.logo_url, n.logo_url) AS panel_logo_url,
+               {ALWAYS_OPEN_SQL} AS always_open,
                {gate.content_empty_sql()} AS content_empty,
                {SENT_SQL} AS sent,
                {REASON_COLUMNS}

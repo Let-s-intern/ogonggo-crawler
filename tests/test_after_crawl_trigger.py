@@ -13,20 +13,32 @@
 
 from __future__ import annotations
 
+import json
 import pathlib
 import sqlite3
 import time
 from collections.abc import Iterator
+from functools import partial
+from typing import Any
 
+import httpx
 import pytest
 
-from app.config import get_settings
+from app import industries, taxonomy
+from app.classify import gate
+from app.classify.basics import Basics
+from app.config import Settings, get_settings
+from app.crawler.fetcher import Fetcher
 from app.crawler.runner import run_workflow
+from app.deliver import spring
+from app.deliver.settings import DeliverConfig, write_config
 from app.side import runner as side_runner
 from app.side import runs, store
+from tests.classify_fakes import pieces, posting_body, response_body
 from tests.test_classify_run import GOOD, settings_with_key
-from tests.test_company_selector import WITH_COMPANY, make_conn, stub_fetcher
-from tests.test_selector_generator import FakeClient
+from tests.test_company_selector import LIST_URL, WITH_COMPANY, make_conn, stub_fetcher
+from tests.test_deliver_spring import SETTINGS, created, mock
+from tests.test_selector_generator import FakeClient, FakeModels, FakeResponse
 
 
 @pytest.fixture
@@ -172,8 +184,6 @@ async def test_실제로_분류가_돈다(
     conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """가짜 제공자로 끝까지 돌려, 카운트가 진짜로 채워지는지 본다."""
-    from functools import partial
-
     monkeypatch.setattr(
         side_runner,
         "start",
@@ -190,3 +200,109 @@ async def test_실제로_분류가_돈다(
     [run] = runs.recent(conn, workflow.id)
     assert run.status == runs.SUCCESS
     assert run.processed_count == 2
+
+
+async def test_수집한_상시모집과_기간채용만_분류_후_오공고로_보낸다(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deadline = "2099-12-31"
+    postings = {
+        "1": ("[상시모집] 백엔드 개발자", ""),
+        "2": ("플랫폼 개발자", "상시 모집 (채용 시 마감)"),
+        "3": ("API 개발자", ""),
+        "4": ("[상시 채용] 데이터 서버 개발자", deadline),
+    }
+    content = {
+        "responsibilities": "API 서버를 설계합니다.",
+        "qualifications": "Python으로 서비스를 개발해 본 분을 찾습니다.",
+        "preferred_qualifications": "클라우드 운영 경험이 있으면 우대합니다.",
+        "hiring_process": "서류 검토 뒤 기술 면접을 진행합니다.",
+        "benefits": "교육비를 지원합니다.",
+    }
+    listing = "".join(
+        f'<li class="job-item"><a class="job-link" href="{key}">{title}</a></li>'
+        for key, (title, _) in postings.items()
+    )
+
+    def fetch(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/recruit/":
+            return httpx.Response(200, text=f'<ul class="job-list">{listing}</ul>')
+        title, end = postings[request.url.path.rsplit("/", 1)[-1]]
+        body = "".join(f"<p>{line}</p>" for line in content.values())
+        return httpx.Response(
+            200,
+            text=(
+                '<meta property="og:image" content="https://group.example.test/cover.png">'
+                f'<h1 class="job-title">{title}</h1><span class="due">{end}</span>'
+                f'<div class="job-body"><p>근무지 서울</p>{body}</div>'
+            ),
+        )
+
+    major = taxonomy.create(conn, parent_id=None, name="IT·개발")
+    taxonomy.create(conn, parent_id=major.id, name="서버·백엔드")
+    industries.create(conn, name="IT·정보통신업")
+    posting = posting_body(
+        **content,
+        employment_type="FULL_TIME",
+        experience_type="BOTH",
+        education_level="ANY",
+        region="SEOUL",
+        region_evidence="근무지 서울",
+        closes_when_filled="false",
+        application_method="EXTERNAL_PAGE",
+    )
+    posting.update(job_field="IT·개발", job_role="서버·백엔드", industry="IT·정보통신업")
+    classified = response_body(postings=[posting])
+
+    class Models(FakeModels):
+        async def generate_content(self, *, model: str, contents: str, config: Any) -> FakeResponse:
+            if config.get("response_schema") is Basics:
+                end = pieces(deadline) if deadline in contents else []
+                return FakeResponse(json.dumps({"recruitment_end_at": end}))
+            return await super().generate_content(model=model, contents=contents, config=config)
+
+    client = FakeClient()
+    client.models = Models([json.dumps(classified, ensure_ascii=False)])
+    monkeypatch.setattr(
+        side_runner, "start", partial(side_runner.start, client=client, settings=SETTINGS)
+    )
+    write_config(conn, DeliverConfig(url="https://ogonggo.test/", enabled=True))
+    seen = mock(lambda request: created(len(seen)), monkeypatch)
+    workflow = store.create(
+        conn, kind="classify", name="수집 직후 분류", status="active", trigger_kind="after_crawl"
+    )
+    conn.commit()
+
+    fetcher = Fetcher(
+        settings=Settings(crawl_delay_seconds=0.0, crawl_max_retries=0),
+        transport=httpx.MockTransport(fetch),
+    )
+    result = await run_workflow(conn, 1, fetcher=fetcher)
+    assert (result.new_count, result.fail_count) == (4, 0)
+    wait_until_closed(conn, workflow.id)
+    [run] = runs.recent(conn, workflow.id)
+    assert (run.status, run.processed_count) == (runs.SUCCESS, 4)
+
+    assert len(seen) == 3
+    assert {(request.method, request.url.path) for request in seen} == {("POST", spring.JOBS_PATH)}
+    bodies = [json.loads(request.content) for request in seen]
+    assert {
+        body["sourceUrl"]: (
+            body["recruitmentType"],
+            body["recruitmentEndAt"],
+            body["autoCloseEnabled"],
+        )
+        for body in bodies
+    } == {
+        f"{LIST_URL}1": ("ALWAYS_OPEN", None, False),
+        f"{LIST_URL}2": ("ALWAYS_OPEN", None, False),
+        f"{LIST_URL}4": ("PERIOD", f"{deadline}T23:59:59", True),
+    }
+    unconfirmed = conn.execute(
+        "SELECT id FROM raw_jobs WHERE source_url = ?", (f"{LIST_URL}3",)
+    ).fetchone()["id"]
+    assert gate.reasons_of(conn, [unconfirmed], spring.local_now(SETTINGS)) == {
+        unconfirmed: [gate.EMPTY_KEY]
+    }
+    await spring.deliver_pending(conn, settings=SETTINGS)
+    assert len(seen) == 3

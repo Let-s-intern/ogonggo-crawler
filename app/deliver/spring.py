@@ -27,7 +27,8 @@
   공고는 사람이 채우거나 골라 보내기로 보낸다. 골라 보내기와 `지금 보내기` 는 필수 칸만 본다
 - 아직 보내지 않았는데 마감 일시가 이미 지난 공고
 - **품질 검사에 걸린 공고는 자동 전송하지 않는다** (2026-10-21 결정). AI 재분류를 두 번 해도
-  직무·마감일·고용 형태·경력 구분이 비었거나, 공고 내용이 절반 넘게 비었거나, 경력 공고에 최소
+  직무·마감일·고용 형태·경력 구분이 비었거나(원문에 상시모집·채용 시 마감이라고 적힌 공고는 마감일이
+  비어도 된다, 2026-12-27), 공고 내용이 절반 넘게 비었거나, 경력 공고에 최소
   연수는 있는데 경력 상한을 모르면 확인 필요로 간다 (`app/classify/gate.py`). 골라 보내기는 막지
   않는다
 - 세 번 실패한 공고. 마지막 거절 사유는 전달 화면에 남는다
@@ -102,6 +103,7 @@ from app import companies, job_roles, regions
 from app.classify.schema import VALUE_LABELS
 from app.config import Settings, get_settings
 from app.crawler import target_fields
+from app.crawler.seniority import SENIOR_SQL
 from app.deliver import settings as store
 from app.deliver.source_html import clean_html, text_html
 
@@ -443,16 +445,18 @@ EXCLUDED_ROLES_SQL = (
 
 
 def target_sql(conn: sqlite3.Connection) -> str:
-    """임시 직군·연차 조건과 지운 직무 조건. 대상 직군을 모두 켜 두었으면 직군은 보지 않는다.
+    """임시 직군·연차 조건과 지운 직무·직급 조건. 대상 직군을 모두 켜 두었으면 직군은 보지 않는다.
 
     직군 이름은 오공고 직군 목록에 든 것만 저장되므로(`app/crawler/target_fields.py`) 글자로 박아도
     된다. 따옴표만 겹쳐 둔다.
     """
+    # 팀장·시니어급 공고는 보내지 않는다 (2026-12-28, `app/crawler/seniority.py`)
+    always = f"{TARGET_YEARS_SQL} AND {EXCLUDED_ROLES_SQL} AND NOT {SENIOR_SQL}"
     fields = target_fields.filtering_fields(conn)
     if not fields:
-        return f"({TARGET_YEARS_SQL} AND {EXCLUDED_ROLES_SQL})"
+        return f"({always})"
     listed = ", ".join("'" + name.replace("'", "''") + "'" for name in fields)
-    return f"(n.job_field IN ({listed}) AND {TARGET_YEARS_SQL} AND {EXCLUDED_ROLES_SQL})"
+    return f"(n.job_field IN ({listed}) AND {always})"
 
 
 def _auto_sql() -> str:

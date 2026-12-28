@@ -367,6 +367,7 @@ async def _fetch(
         detail.cover_image,
         detail.site_icon,
         detail.body_html,
+        detail.open_label,
     )
     return record, tuple(detail.notes)
 

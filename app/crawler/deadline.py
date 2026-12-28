@@ -70,7 +70,7 @@ def _as_date(value: str, rules: Sequence[Rule], day: date) -> date | None:
         # 버리지 않고 진행 중으로 둔다
         return None
     if not normalized:
-        # 규칙이 값을 비웠다. `상시채용` 을 mapping 으로 비우는 경로가 이것이다
+        # `상시채용` 같은 마감일 없는 표기는 정규화에서 값을 비운다.
         return None
 
     try:

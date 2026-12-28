@@ -16,8 +16,8 @@ from pathlib import Path
 
 from app import companies
 from app.config import get_settings
-from app.crawler import canonical
-from app.normalize import loose_date
+from app.crawler import canonical, seniority
+from app.normalize import always_open, loose_date
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
 SCHEMA_TABLE = "schema_migrations"
@@ -55,6 +55,12 @@ def connect(database_path: str | Path | None = None) -> sqlite3.Connection:
     # 글자로 적힌 날짜를 `YYYY-MM-DD` 로. 공고 목록이 AI 가 짚은 마감일과 저장된 마감일이 같은
     # 날인지 SQL 안에서 견준다 (`app/api/review_filter.py` 의 `DEADLINE_DIFF_SQL`)
     conn.create_function("loose_day", 1, _loose_day, deterministic=True)
+    # 제목이 팀장·시니어급인지. 전송과 폐기가 본다 (`app/crawler/seniority.py`)
+    conn.create_function("is_senior_title", 1, seniority.is_senior_title, deterministic=True)
+    # 원문이 상시 모집이라고 말하는지. 품질 검사가 마감일 없는 공고를 보낼지 정한다
+    # (`app/normalize/always_open.py`)
+    conn.create_function("says_always_open", 1, always_open.says, deterministic=True)
+    conn.create_function("open_deadline", 1, always_open.open_deadline, deterministic=True)
     # 오공고 전송의 중복 판정이 법인 표기·`www.` 만 다른 공고를 같은 공고로 찾는다
     # (`app/deliver/spring.py` 의 `DUPLICATE_SQL`, 2026-11-18)
     conn.create_function("company_key", 1, _company_key, deterministic=True)
