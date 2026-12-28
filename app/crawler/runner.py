@@ -41,6 +41,7 @@ import json
 import logging
 import sqlite3
 from dataclasses import dataclass, field
+from datetime import date
 from urllib.parse import urljoin
 
 from app.config import get_settings
@@ -73,6 +74,7 @@ from app.crawler.screen import (
     record_screened,
 )
 from app.crawler.talent_pool import is_talent_pool
+from app.normalize import loose_date
 from app.normalize.engine import NormalizeError, insert_normalized, load_rules
 from app.normalize.rules import Rule
 from app.notify.message import NewJob
@@ -697,6 +699,7 @@ async def _collect(
         detail.cover_image,
         detail.site_icon,
         detail.body_html,
+        detail.open_label,
     )
     if not record["body"].strip():
         # 상세는 열렸는데 본문이 없다. 나머지 필드가 채워져 있어도 적재하지 않는다.
@@ -803,6 +806,7 @@ def _record(
     cover_image: str = "",
     site_icon: str = "",
     body_html: str = "",
+    open_label: str = "",
 ) -> dict[str, str]:
     """`raw_jobs.raw_data_json` 에 그대로 들어가는 값. 정제하지 않는다.
 
@@ -848,6 +852,9 @@ def _record(
         "list_title": item.title,
         "list_date": item.date,
     }
+    if open_label and loose_date.read(record["recruitment_end_at"], date.today(), end=True) is None:
+        # 상세에도 목록에도 마감 날짜가 없을 때만 정보 칸의 `상시 모집` 을 쓴다. 날짜가 늘 이긴다
+        record["recruitment_end_at"] = open_label
     if source_text.strip():
         record["source_text"] = source_text
     if body_html.strip():
@@ -875,6 +882,7 @@ def raw_record(item: ListItem, detail: DetailParseResult) -> dict[str, str]:
         detail.cover_image,
         detail.site_icon,
         detail.body_html,
+        detail.open_label,
     )
 
 

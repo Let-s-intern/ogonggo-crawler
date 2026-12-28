@@ -28,6 +28,7 @@ from app.normalize.engine import (
     insert_normalized,
     load_rules,
     normalize_fields,
+    normalize_value,
 )
 from app.normalize.rules import NORMALIZED_FIELDS, build_rule
 from app.selector.schema import DetailSelectors
@@ -163,7 +164,7 @@ def test_date_parse_failure_is_an_error() -> None:
     """읽지 못한 값을 원문 그대로 통과시키지 않는다. 마감 칸이 날짜가 아니게 된다."""
     rule = build_rule("recruitment_end_at", "date_parse", {"formats": ["%Y.%m.%d"]})
     with pytest.raises(NormalizeError) as caught:
-        normalize_fields({"recruitment_end_at": "상시채용"}, [rule])
+        normalize_fields({"recruitment_end_at": "마감일 미확인"}, [rule])
     assert caught.value.field_name == "recruitment_end_at"
     assert caught.value.rule_type == "date_parse"
 
@@ -245,14 +246,27 @@ def test_마감이_있으면_그_일시가_남는다() -> None:
     assert fields["recruitment_end_at"] == "2026-09-30 23:59:59"
 
 
-def test_규칙이_마감을_비우면_마감일은_비어_있다() -> None:
-    """`상시채용` 을 빈 값으로 매핑하는 규칙(운영 규칙)과 같은 경로다."""
-    record = {**fixture_record(), "recruitment_end_at": "상시채용"}
-    rule = build_rule("recruitment_end_at", "mapping", {"map": {"상시채용": ""}})
+@pytest.mark.parametrize(
+    ("end", "start"),
+    [
+        ("상시채용", None),
+        ("상시 모집", None),
+        ("모집 기간: 상시모집", None),
+        ("상시모집 (채용 시 마감)", None),
+        ("2026-12-01 ~ 상시 모집", "2026-12-01 00:00:00"),
+    ],
+)
+def test_마감일_칸의_상시채용_표기는_날짜_파싱_전에_비운다(end: str, start: str | None) -> None:
+    rules = [
+        build_rule(field, "date_parse", {"formats": ["%Y-%m-%d"]})
+        for field in ("recruitment_end_at", "recruitment_start_at")
+    ]
 
-    fields = normalize_fields(record, [rule])
+    fields = normalize_fields({"recruitment_end_at": end}, rules)
 
     assert fields["recruitment_end_at"] is None
+    assert fields["recruitment_start_at"] == start
+    assert normalize_value("recruitment_end_at", end, rules) is None
 
 
 def test_판단_못한_경력_구분은_경력_무관으로_채워진다() -> None:
@@ -395,14 +409,14 @@ def test_raw_jobs_is_untouched_by_normalization(conn: sqlite3.Connection) -> Non
 def test_rule_that_empties_a_value_stops_the_chain() -> None:
     """규칙이 값을 비우면 뒤 규칙에 넘기지 않는다.
 
-    "상시채용" 을 mapping 으로 비운 뒤 date_parse 가 그 빈 값을 읽으려 하면 실패가 나고,
+    "추후 공지" 을 mapping 으로 비운 뒤 date_parse 가 그 빈 값을 읽으려 하면 실패가 나고,
     그 공고가 통째로 `normalized_jobs` 에서 빠진다. 멈추면 마감일만 비고 공고는 남는다.
     """
     rules = [
         build_rule(
             field_name="recruitment_end_at",
             rule_type="mapping",
-            config={"map": {"상시채용": ""}},
+            config={"map": {"추후 공지": ""}},
             priority=0,
             rule_id=1,
         ),
@@ -415,7 +429,7 @@ def test_rule_that_empties_a_value_stops_the_chain() -> None:
         ),
     ]
 
-    out = normalize_fields({"title": "개발자", "recruitment_end_at": "상시채용"}, rules)
+    out = normalize_fields({"title": "개발자", "recruitment_end_at": "추후 공지"}, rules)
 
     assert out["recruitment_end_at"] is None
     assert out["title"] == "개발자"
@@ -461,9 +475,9 @@ def test_a_real_date_still_goes_through_the_whole_chain() -> None:
     ],
 )
 def test_형식_목록에_없는_날짜는_loose_date_로_한_번_더_읽는다(value: str, expected: str) -> None:
-    """2026-10-02 결정. 형식 하나 때문에 공고가 통째로 빠졌다. 날짜가 아닌 글자는 여전히 실패다."""
+    """설정 형식과 다른 날짜를 읽고 알 수 없는 마감일은 오류로 남긴다."""
     rule = build_rule("recruitment_end_at", "date_parse", {"formats": ["%Y.%m.%d"]})
 
     assert normalize_fields({"recruitment_end_at": value}, [rule])["recruitment_end_at"] == expected
     with pytest.raises(NormalizeError):
-        normalize_fields({"recruitment_end_at": "상시채용"}, [rule])
+        normalize_fields({"recruitment_end_at": "마감일 미확인"}, [rule])

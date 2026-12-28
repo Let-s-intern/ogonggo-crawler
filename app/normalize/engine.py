@@ -120,7 +120,7 @@ from app.classify.store import read_classification, read_parts
 # 목록을 두 벌 두면 한쪽만 늘어나는 날이 오고 그때 어느 쪽이 진실인지 알 수 없다
 # (`.claude/rules/core.md`).
 from app.crawler.parser import BLOCK_TAGS
-from app.normalize import loose_date
+from app.normalize import always_open, loose_date
 from app.normalize.rules import (
     COMPANY_FIELDS,
     DERIVED_FIELDS,
@@ -229,9 +229,8 @@ def normalize_fields(
     result: dict[str, str | None] = {}
     for field_name in NORMALIZED_FIELDS:
         raw_value = raw.get(field_name)
-        result[field_name] = _run_rules(
-            raw_value if isinstance(raw_value, str) else "", ordered.get(field_name, ())
-        )
+        value = raw_value if isinstance(raw_value, str) else ""
+        result[field_name] = _run_rules(field_name, value, ordered.get(field_name, ()))
     # 마감이 비면 상시 채용이다. 2026-08-29 부터 "상시모집" 글자로 채웠지만, 오공고는 마감 일시
     # 칸에 일시만 받고 상시 채용을 모집 유형으로 가른다 (2026-09-14 결정, `settle_fields`)
     result[PARENT_COMPANY] = (
@@ -263,7 +262,7 @@ def normalize_value(
         value = _TILDES.sub("~", value)
     if field_name == END:
         value = loose_date.settle_counted(value, collected_on or date.today())
-    return _run_rules(value, _by_field(rules).get(field_name, ()))
+    return _run_rules(field_name, value, _by_field(rules).get(field_name, ()))
 
 
 def _with_plain_tilde(raw: Mapping[str, object]) -> Mapping[str, object]:
@@ -285,14 +284,17 @@ def _with_counted_end(raw: Mapping[str, object], collected_on: date) -> Mapping[
     return raw if settled == end else {**raw, END: settled}
 
 
-def _run_rules(value: str, rules: Sequence[Rule]) -> str | None:
+def _run_rules(field_name: str, value: str, rules: Sequence[Rule]) -> str | None:
     if not value:
+        return None
+    # 마감일 자리에 적힌 상시 채용 표기는 날짜 규칙에 넘기기 전에 비운다.
+    if field_name == END and always_open.open_deadline(value):
         return None
     for rule in rules:
         value = _apply(value, rule)
         if not value:
             # 규칙이 값을 비웠으면 거기서 멈춘다. 빈 값을 다음 규칙에 넘기면 date_parse 가 읽을
-            # 것이 없다며 실패하고, 그 공고가 통째로 빠진다. "상시채용" 을 mapping 으로 비우는
+            # 것이 없다며 실패하고, 그 공고가 통째로 빠진다. "추후 공지" 를 mapping 으로 비우는
             # 것이 이 경로다 — recruitment_end_at 만 NULL 이 되고 공고는 남아야 한다.
             break
     return value or None

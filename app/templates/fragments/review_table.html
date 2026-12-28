@@ -195,7 +195,9 @@
           {% else %}{{ dash }}{% endif %}
         </td>
         <td>
-          {% if job.recruitment_end_at %}<span class="tabular-nums">{{ job.recruitment_end_at[:10] }}</span>{% else %}{{ dash }}{% endif %}
+          {% if job.recruitment_end_at %}
+            <span class="tabular-nums">{{ job.recruitment_end_at[:10] }}</span>
+          {% elif job.always_open %}상시 채용{% else %}{{ dash }}{% endif %}
           {% if item.d_day %}<span class="chip {% if item.d_day == '마감' %}chip-idle{% else %}chip-warn{% endif %}">{{ item.d_day }}</span>{% endif %}
         </td>
         <td>

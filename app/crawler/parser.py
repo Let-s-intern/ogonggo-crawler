@@ -41,6 +41,7 @@ from soupsieve import SelectorSyntaxError
 
 from app.crawler.canonical import canonical_url
 from app.crawler.empty_list import empty_notice
+from app.normalize import always_open
 from app.selector.link import LinkResult, resolve_link
 from app.selector.schema import DETAIL_FIELDS, DetailSelectors, ListSelectors
 
@@ -147,6 +148,9 @@ class DetailParseResult:
     cover_image: str = ""
     # 사이트 아이콘. 회사 로고를 등록하지 않았을 때 로고로 쓴다. 적힌 그대로라 상대 주소일 수 있다
     site_icon: str = ""
+    # 본문 밖 정보 칸에 적힌 `상시 모집`·`채용 시 마감`. 마감 날짜를 어디서도 못 읽었을 때만 마감일
+    # 칸에 들어간다 (`app/crawler/runner.py` 의 `_record`)
+    open_label: str = ""
     # 공고는 적재하지만 실행 기록에 남길 일. 이미지를 읽지 못한 것이 그렇다
     notes: tuple[str, ...] = ()
 
@@ -303,6 +307,9 @@ def parse_detail(html: str, selectors: DetailSelectors) -> DetailParseResult:
         # 마감일이 본문 밖 상자에 있으면 AI 가 읽는 원문에 없다. 한 줄로 붙여 AI 도 마감일을 짚게
         # 한다 — GS리테일은 "마감일까지 접수" 문장만 짚었다 (2026-10-02)
         source = f"{source}\n마감일: {labeled}"
+    open_label = open_deadline_label(soup, selectors)
+    if open_label and open_label not in " ".join(source.split()):
+        source = f"{source}\n마감: {open_label}"
     body_html = "".join(str(node) for node in matched)
     return DetailParseResult(
         fields=fields,
@@ -312,8 +319,40 @@ def parse_detail(html: str, selectors: DetailSelectors) -> DetailParseResult:
         images=images,
         cover_image=og_image(soup),
         site_icon=site_icon(soup),
+        open_label=open_label,
         notes=(FALLBACK_NOTE,) if fallback is not None else (),
     )
+
+
+# 누르는 글자와 화면에 없는 글자. 다른 공고 카드(`a`)와 목록 필터(`button`·`option`)가 여기 든다
+_NOT_INFO = "a, button, select, label, nav, footer, script, style, noscript, template"
+
+
+def open_deadline_label(soup: BeautifulSoup, selectors: DetailSelectors) -> str:
+    """제목과 본문 사이 정보 칸에 따로 적힌 `상시 모집`·`채용 시 마감` (2026-12-28).
+
+    나인하이어(페이타랩) 실측: 제목 아래에 `정규직 | 상시 모집` 으로 적고 본문에는 쓰지 않아,
+    본문만 읽으면 마감일을 모르는 공고가 됐다. 칸의 글자 전체가 그 말일 때만 본다. 제목 앞의 목록
+    필터와 본문 뒤의 다른 공고 목록은 보지 않는다.
+    """
+    if not selectors.title.strip() or not selectors.body.strip():
+        return ""
+    titles = select_nodes(soup, selectors.title, "detail.title")
+    bodies = select_nodes(soup, selectors.body, "detail.body")
+    if not titles or not bodies:
+        return ""
+    found = ""
+    for text in titles[0].find_all_next(string=True):
+        parent = text.parent
+        if any(node is bodies[0] for node in text.parents):
+            return found
+        label = " ".join(text.split())
+        if found or parent is None or not always_open.is_deadline_label(label):
+            continue
+        if parent.css.closest(_NOT_INFO) is None:
+            found = label
+    # 본문이 제목보다 앞에 있다. 어디까지가 이 공고의 칸인지 알 수 없다
+    return ""
 
 
 FALLBACK_NOTE = (
