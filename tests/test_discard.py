@@ -6,6 +6,7 @@
 | 나뉜 공고는 번호 하나라도 대상이면 남긴다 | 보낼 수 있는 직무까지 버린다 |
 | 직군이 빈 공고, 보낸 공고, 직접 추가한 공고는 남긴다 | 분류 실패나 사람이 고른 공고가 사라진다 |
 | 최소 경력 3년 이상은 버리고 2년 이하·빈 값은 남긴다 | 확인 필요에 쌓이거나 대상 공고가 사라진다 |
+| 제목이 팀장·시니어급이면 버리고 섞어 뽑으면 남긴다 | 팀장급이 올라가거나 신입 공고가 사라진다 |
 | 대상 직군을 모두 켜 두었으면 아무것도 고르지 않는다 | 전 직군을 받기로 했는데 버린다 |
 | 버린 공고는 까닭과 함께 남고 다음 수집이 다시 담지 않는다 | 다음 날 다시 들어온다 |
 """
@@ -22,6 +23,7 @@ import pytest
 from app import db, discard
 from app.crawler import runner, target_fields
 from app.crawler.manual import MANUAL_KIND
+from app.crawler.seniority import SENIOR_SQL
 
 
 @pytest.fixture
@@ -133,3 +135,32 @@ def test_최소_경력_3년_이상인_공고만_고른다(conn: sqlite3.Connecti
 
     assert discard.career_over_ids(conn) == [three, both]
     assert discard.career_over_ids(conn, [1, 2, 3]) == [three]
+
+
+def test_팀장_시니어급만_뽑는_공고만_고른다(conn: sqlite3.Connection) -> None:
+    def titled(raw_id: int, site: str, *titles: str, workflow: int = 1) -> int:
+        add(conn, raw_id, *["IT·개발"] * len(titles), workflow=workflow)
+        conn.execute(
+            "UPDATE raw_jobs SET raw_data_json = json_object('title', ?) WHERE id = ?",
+            (site, raw_id),
+        )
+        for part, title in enumerate(titles, start=1):
+            conn.execute(
+                "UPDATE normalized_jobs SET title = ? WHERE raw_job_id = ? AND part = ?",
+                (title, raw_id, part),
+            )
+        return raw_id
+
+    named = titled(1, "백엔드 개발팀장", "백엔드 개발팀장")
+    # 분류가 지은 제목에서 직급이 빠져도 사이트 제목으로 안다
+    dropped = titled(2, "Senior Backend Engineer", "백엔드 개발자")
+    titled(3, "Lead Generation 마케터", "리드 마케터")
+    # 직무로 나뉜 공고는 하나라도 대상이면 남긴다
+    titled(4, "시니어·백엔드 채용", "시니어 백엔드 개발자", "백엔드 개발자")
+    titled(5, "마케팅팀장", "마케팅팀장", workflow=2)
+
+    assert discard.senior_ids(conn) == [named, dropped]
+    # 나뉜 공고의 팀장·시니어급 번호는 남아 있어도 보내지 않는다
+    sql = f"SELECT raw_job_id, part FROM normalized_jobs n WHERE {SENIOR_SQL}"
+    assert (4, 1) in [tuple(row) for row in conn.execute(sql)]
+    assert (4, 2) not in [tuple(row) for row in conn.execute(sql)]

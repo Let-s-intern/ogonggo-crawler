@@ -9,6 +9,7 @@ python -m app.cli gate backlog [--run] [--limit 50]
 python -m app.cli enrich backlog [--run] [--limit 30]
 python -m app.cli discard off-target [--run]
 python -m app.cli discard career-over [--run]
+python -m app.cli discard senior [--run]
 python -m app.cli failures report [--bucket agent] [--limit 5]
 python -m app.cli failures try --report report.json --workflow-id 3 [--selectors new.json]
 """
@@ -68,6 +69,10 @@ def main(argv: list[str] | None = None) -> int:
         "career-over", help="최소 경력이 대상보다 긴 공고를 센다. --run 이면 폐기한다"
     )
     career.add_argument("--run", action="store_true", help="세기만 하지 않고 폐기한다")
+    senior = discard_sub.add_parser(
+        "senior", help="제목이 팀장·시니어급인 공고를 센다. --run 이면 폐기한다"
+    )
+    senior.add_argument("--run", action="store_true", help="세기만 하지 않고 폐기한다")
     check_parser = sub.add_parser(
         "source-check", help="상시 채용 마감 여부 확인 (app/source_check/)"
     )
@@ -105,6 +110,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.group == "discard":
             if args.action == "career-over":
                 return _discard_career_over(conn, run=args.run)
+            if args.action == "senior":
+                return _discard_senior(conn, run=args.run)
             return _discard_off_target(conn, run=args.run)
         if args.group == "source-check":
             return _source_check(conn, close=args.close, limit=args.limit)
@@ -193,6 +200,17 @@ def _discard_career_over(conn: sqlite3.Connection, *, run: bool) -> int:
     if not run or not picked:
         return 0
     raw, normalized, _ = discard.discard(conn, picked, reason=discard.CAREER_OVER)
+    print(f"폐기: 수집 건 {raw}건, 정규화 행 {normalized}건")
+    return 0
+
+
+def _discard_senior(conn: sqlite3.Connection, *, run: bool) -> int:
+    """쌓인 공고 중 제목이 팀장·시니어급인 것을 폐기한다. 새 공고는 수집에서 거른다."""
+    picked = discard.senior_ids(conn)
+    print(f"팀장·시니어급 공고 {len(picked)}건")
+    if not run or not picked:
+        return 0
+    raw, normalized, _ = discard.discard(conn, picked, reason=discard.SENIOR)
     print(f"폐기: 수집 건 {raw}건, 정규화 행 {normalized}건")
     return 0
 

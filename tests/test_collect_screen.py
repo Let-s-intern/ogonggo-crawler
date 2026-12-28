@@ -130,6 +130,25 @@ async def test_제목이_대상이어도_본문의_경력이_대상_밖이면_�
     assert (f"{LIST_URL}/1", "body") in screened(conn)
 
 
+async def test_팀장_시니어급_제목은_묻지_않고_거르며_AI_가_실패해도_거른다(
+    conn: sqlite3.Connection,
+) -> None:
+    items = [
+        Item(index=0, title="Senior Backend Engineer", link=f"{LIST_URL}/1", date=""),
+        Item(index=1, title="Lead Generation 마케터", link=f"{LIST_URL}/2", date=""),
+    ]
+    fake = FakeScreener(conn, titles={}, bodies={}, fail_titles=True, fail_bodies=True)
+    detail = StubDetail("본문")
+
+    await run_once(conn, target(), collectors=collectors(detail, items), screener=fake)
+
+    assert fake.asked_titles == ["Lead Generation 마케터"]
+    assert detail.calls == [f"{LIST_URL}/2"]
+    assert stored_links(conn) == [f"{LIST_URL}/2"]
+    row = conn.execute("SELECT source_url, reason FROM screened_jobs").fetchone()
+    assert tuple(row) == (f"{LIST_URL}/1", "제목이 팀장·시니어급")
+
+
 async def test_거른_공고는_다음_실행이_아는_공고로_본다(conn: sqlite3.Connection) -> None:
     first = FakeScreener(conn, titles={"[생산] 설비보전 엔지니어": screen.OUT}, bodies={})
     await run_once(conn, target(), collectors=collectors(StubDetail("본문"), ITEMS), screener=first)
@@ -227,6 +246,9 @@ def test_프롬프트는_최대_경력으로_대상을_가른다() -> None:
     assert "최소 경력이 3년 이상인 자리는 범위와 상관없이 대상 밖이다" in prompt
     assert '"경력 2년 이상" 은 대상이고' in prompt and '"3~3년"' in prompt
     assert "우대" in prompt
+    # 팀장·시니어급도 거르되 잠재 고객을 뜻하는 lead 는 남긴다 (2026-12-28)
+    assert "Team Lead" in prompt and "Lead Generation" in prompt
+    assert "Team Lead" in screen.title_prompt((), ["백엔드"])
     assert "경력 2~10년" in screen.title_prompt((), ["백엔드 경력 2~10년"])
     assert "IT·개발:" in screen.title_prompt(("IT·개발",), ["백엔드"])
 

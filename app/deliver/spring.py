@@ -103,6 +103,7 @@ from app import companies, job_roles, regions
 from app.classify.schema import VALUE_LABELS
 from app.config import Settings, get_settings
 from app.crawler import target_fields
+from app.crawler.seniority import SENIOR_SQL
 from app.deliver import settings as store
 from app.deliver.source_html import clean_html, text_html
 
@@ -444,16 +445,18 @@ EXCLUDED_ROLES_SQL = (
 
 
 def target_sql(conn: sqlite3.Connection) -> str:
-    """임시 직군·연차 조건과 지운 직무 조건. 대상 직군을 모두 켜 두었으면 직군은 보지 않는다.
+    """임시 직군·연차 조건과 지운 직무·직급 조건. 대상 직군을 모두 켜 두었으면 직군은 보지 않는다.
 
     직군 이름은 오공고 직군 목록에 든 것만 저장되므로(`app/crawler/target_fields.py`) 글자로 박아도
     된다. 따옴표만 겹쳐 둔다.
     """
+    # 팀장·시니어급 공고는 보내지 않는다 (2026-12-28, `app/crawler/seniority.py`)
+    always = f"{TARGET_YEARS_SQL} AND {EXCLUDED_ROLES_SQL} AND NOT {SENIOR_SQL}"
     fields = target_fields.filtering_fields(conn)
     if not fields:
-        return f"({TARGET_YEARS_SQL} AND {EXCLUDED_ROLES_SQL})"
+        return f"({always})"
     listed = ", ".join("'" + name.replace("'", "''") + "'" for name in fields)
-    return f"(n.job_field IN ({listed}) AND {TARGET_YEARS_SQL} AND {EXCLUDED_ROLES_SQL})"
+    return f"(n.job_field IN ({listed}) AND {always})"
 
 
 def _auto_sql() -> str:

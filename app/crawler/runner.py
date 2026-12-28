@@ -73,6 +73,8 @@ from app.crawler.screen import (
     make_screener,
     record_screened,
 )
+from app.crawler.seniority import REASON as SENIOR_REASON
+from app.crawler.seniority import is_senior_title
 from app.crawler.talent_pool import is_talent_pool
 from app.normalize import loose_date
 from app.normalize.engine import NormalizeError, insert_normalized, load_rules
@@ -542,10 +544,9 @@ async def _crawl(
             continue
         verdict = title_verdicts.get(item.link)
         if verdict == OUT and target.workflow_id is not None:
-            # 제목에 드러난 직무가 대상 직군 밖이다. 상세를 열지 않는다
-            record_screened(
-                conn, target.workflow_id, item.link, item.title, TITLE, "제목이 대상 직군 밖"
-            )
+            # 제목에 드러난 직무·경력·직급이 대상 밖이다. 상세를 열지 않는다
+            reason = SENIOR_REASON if is_senior_title(item.title) else "제목이 대상 직군 밖"
+            record_screened(conn, target.workflow_id, item.link, item.title, TITLE, reason)
             result.skipped_count += 1
             continue
 
@@ -635,8 +636,8 @@ async def _screen_titles(
 ) -> dict[str, str]:
     """상세를 열 새 공고의 제목을 한꺼번에 물어 주소마다 판정을 돌려준다.
 
-    아는 공고·마감·인재 풀처럼 어차피 상세를 열지 않을 공고는 묻지 않는다. 판정하지 못하면 빈
-    사전이다 — 전부 본문 단계로 간다.
+    아는 공고·마감·인재 풀처럼 어차피 상세를 열지 않을 공고는 묻지 않는다. 판정하지 못한 공고는
+    답에서 빠진다 — 본문 단계로 간다.
     """
     if screener is None:
         return {}
@@ -648,8 +649,11 @@ async def _screen_titles(
         and not _closed_or_pool(item, collectors, rules)
         and not _is_known(conn, target.workflow_id, "source_url", item.link)
     ]
+    # 팀장·시니어급이 분명한 제목은 묻지 않는다. AI 호출이 실패해도 거른다
+    known = {item.link: OUT for item in fresh if is_senior_title(item.title)}
+    fresh = [item for item in fresh if item.link not in known]
     if not fresh:
-        return {}
+        return known
     try:
         verdicts = await screener.titles([item.title for item in fresh])
     except ScreenError as exc:
@@ -660,8 +664,8 @@ async def _screen_titles(
                 message=f"제목으로 직군을 거르지 못해 전부 본문으로 거른다: {exc}",
             )
         )
-        return {}
-    return {item.link: verdict for item, verdict in zip(fresh, verdicts, strict=True)}
+        return known
+    return known | {item.link: verdict for item, verdict in zip(fresh, verdicts, strict=True)}
 
 
 async def _collect(
@@ -722,6 +726,12 @@ async def _collect(
 
     notes = tuple(detail.notes)
     if screener is not None:
+        if is_senior_title(record["title"]):
+            # 목록 제목에는 없던 직급이 상세 제목에 있다
+            record_screened(
+                conn, target.workflow_id, item.link, record["title"], BODY, SENIOR_REASON
+            )
+            return ItemResult(source_url=item.link, state=SCREENED, fields=record, notes=notes)
         try:
             verdict = await screener.body(
                 record["title"], f"{record['department']}\n{record['body']}".strip()
