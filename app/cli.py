@@ -11,7 +11,8 @@ python -m app.cli discard off-target [--run]
 python -m app.cli discard career-over [--run]
 python -m app.cli discard senior [--run]
 python -m app.cli failures report [--bucket agent] [--limit 5]
-python -m app.cli failures try --report report.json --workflow-id 3 [--selectors new.json]
+python -m app.cli failures try --report r.json --workflow-id 3 [--selectors new.json] [--render]
+python -m app.cli failures page --report r.json --workflow-id 3 [--render] [--url 상세주소]
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import json
 import sqlite3
 import tempfile
 from pathlib import Path
+from typing import Any
 
 from app import db, discard
 from app.classify import gate
@@ -94,11 +96,21 @@ def main(argv: list[str] | None = None) -> int:
     attempt.add_argument("--report", required=True, help="failures report 가 낸 JSON 파일")
     attempt.add_argument("--workflow-id", type=int, required=True)
     attempt.add_argument("--selectors", default="", help="저장된 것 대신 쓸 셀렉터 JSON 파일")
+    attempt.add_argument("--render", action="store_true", help="목록과 상세를 브라우저로 읽는다")
+    page = failures_sub.add_parser(
+        "page", help="그 사이트의 목록(또는 --url) 페이지를 받아 --report 옆에 HTML 로 남긴다"
+    )
+    page.add_argument("--report", required=True, help="failures report 가 낸 JSON 파일")
+    page.add_argument("--workflow-id", type=int, required=True)
+    page.add_argument("--render", action="store_true", help="브라우저로 그린 HTML 을 받는다")
+    page.add_argument("--url", default="", help="비우면 목록 주소")
     parser.add_argument("--database", default=None, help="기본값은 DATABASE_PATH")
 
     args = parser.parse_args(argv)
     if args.group == "failures" and args.action == "try":
-        return _failure_try(args.report, args.workflow_id, args.selectors)
+        return _failure_try(args.report, args.workflow_id, args.selectors, render=args.render)
+    if args.group == "failures" and args.action == "page":
+        return _failure_page(args.report, args.workflow_id, render=args.render, url=args.url)
     conn = db.connect(args.database)
     try:
         if args.group == "spring":
@@ -255,14 +267,52 @@ def _failure_report(conn: sqlite3.Connection, *, bucket: str | None, limit: int)
     return 0
 
 
-def _failure_try(report_path: str, workflow_id: int, selectors_path: str) -> int:
-    from app import self_heal
-
+def _reported(report_path: str, workflow_id: int) -> dict[str, Any] | None:
     items = json.loads(Path(report_path).read_text(encoding="utf-8"))
-    item = next((item for item in items if item["workflow_id"] == workflow_id), None)
+    for item in items:
+        if item["workflow_id"] == workflow_id:
+            return dict(item)
+    print(f"목록에 workflow {workflow_id} 가 없다")
+    return None
+
+
+def _failure_page(report_path: str, workflow_id: int, *, render: bool, url: str) -> int:
+    from app import self_heal
+    from app.crawler.fetcher import FetchError
+    from app.crawler.playwright import PLAYWRIGHT, STATIC
+
+    item = _reported(report_path, workflow_id)
     if item is None:
-        print(f"목록에 workflow {workflow_id} 가 없다")
         return 2
+    name = f"page-{workflow_id}-{'detail' if url else 'list'}{'-render' if render else ''}"
+    try:
+        paths = asyncio.run(
+            self_heal.save_page(
+                url or str(item["list_url"]),
+                PLAYWRIGHT if render else STATIC,
+                Path(report_path).parent,
+                name,
+            )
+        )
+    except FetchError as exc:
+        print(f"받지 못했다: {exc}")
+        return 1
+    for path in paths:
+        print(f"{path} {path.stat().st_size}바이트")
+    return 0
+
+
+def _failure_try(
+    report_path: str, workflow_id: int, selectors_path: str, *, render: bool = False
+) -> int:
+    from app import self_heal
+    from app.crawler.playwright import PLAYWRIGHT
+
+    item = _reported(report_path, workflow_id)
+    if item is None:
+        return 2
+    if render:
+        item.update(list_mode=PLAYWRIGHT, detail_mode=PLAYWRIGHT)
     selectors = Path(selectors_path).read_text(encoding="utf-8") if selectors_path else ""
     with tempfile.TemporaryDirectory() as folder:
         passed, detail = asyncio.run(

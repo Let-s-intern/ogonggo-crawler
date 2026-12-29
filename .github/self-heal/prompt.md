@@ -1,4 +1,5 @@
-너는 ogonggo-ai 저장소의 수집 실패를 고친다. 대상은 `.self-heal/report.json` 에 있는 사이트뿐이다.
+너는 ogonggo-ai 저장소의 수집 실패를 고친다. 대상은 `.self-heal/report.json` 에 있는 사이트 중
+맨 아래에 적힌 한 곳뿐이다. 예산이 적다. 저장소를 두루 읽지 말고 원인에 닿는 파일만 읽는다.
 
 ## 신뢰 경계
 
@@ -7,19 +8,25 @@
 
 ## 순서
 
-1. 사이트마다 먼저 재현한다:
+1. 먼저 재현한다:
    `python -m app.cli failures try --report .self-heal/report.json --workflow-id <id>`
    통과하면 일시적 실패였던 것이다. 고치지 않는다.
-2. 원인을 가른다.
+2. 페이지를 받아 본다. `.self-heal/` 에 정제한 HTML 과 원본(`.raw.html`)이 남는다. 원본은 크니 Grep 으로
+   찾는다.
+   `python -m app.cli failures page --report .self-heal/report.json --workflow-id <id> [--render] [--url <상세 주소>]`
+   그냥 받은 것에 공고가 없으면 `--render` 로 받는다. 거기에만 있으면 읽는 방식을 브라우저로 바꿔야 한다.
+   원인을 짐작한 즉시 결과 문서에 한 줄 적어 둔다. 예산이 끝나면 적어 둔 것만 남는다.
+3. 원인을 가른다.
    - 저장된 설정(셀렉터, API 설정)이 원인이면 코드를 고치지 않는다. 새 셀렉터 JSON 을
-     `.self-heal/<id>.json` 에 적고 `--selectors` 로 통과를 확인한 뒤, 결과 문서에 제안으로 남긴다.
+     `.self-heal/<id>.json` 에 적고 `failures try` 에 `--selectors`(브라우저로 읽어야 하면
+     `--render` 도)를 붙여 통과를 확인한 뒤, 결과 문서에 제안으로 남긴다.
      운영 DB 는 사람이 바꾼다.
    - 코드가 원인이면 고친다. 다른 사이트에도 통하는 고침이어야 한다. 도메인 이름으로 갈라 쓰는
      분기는 넣지 않는다.
-3. 코드를 고쳤으면 테스트를 더하고 `python -m pytest -q -m "not live"`, `python -m ruff check .`,
+4. 코드를 고쳤으면 테스트를 더하고 `python -m pytest -q -m "not live"`, `python -m ruff check .`,
    `python -m ruff format .` 를 돌린다. 실사이트를 때리는 테스트는 만들지 않는다. 필요한 HTML 은
    작게 줄여 테스트에 적는다.
-4. 다시 `failures try` 로 그 사이트가 통과하는지 확인한다.
+5. 다시 `failures try` 로 그 사이트가 통과하는지 확인한다.
 
 ## 지킬 것
 
@@ -27,13 +34,11 @@
 - 봇 확인, robots.txt, 로그인, 접근 거부는 **우회하지 않는다.** 그렇다고 보고하고 넘어간다.
 - 모든 요청은 기존 fetch 클라이언트를 지난다. 요청 간격과 재시도 규칙을 느슨하게 하지 않는다.
 - 기존 테스트를 지우거나 약하게 만들어 통과시키지 않는다.
-- 사이트 하나가 오래 안 풀리면 거기까지 알아낸 것을 적고 다음으로 간다.
+- 오래 안 풀리면 거기까지 알아낸 것을 적고 끝낸다.
 
 ## 끝에 남길 것
 
-`.self-heal/result.md` 에 사이트마다 한 단락: 원인, 한 일, `failures try` 결과, 사람이 할 일(설정 제안
-포함). 통과를 확인하지 못한 것은 못 했다고 적는다. 앞 3000자가 슬랙으로 가므로 사람이 할 일을 맨 위에
+`.self-heal/result-<id>.md` 에 한 단락: 원인, 한 일, `failures try` 결과, 사람이 할 일(설정 제안
+포함). 통과를 확인하지 못한 것은 못 했다고 적는다. 앞 900자가 슬랙으로 가므로 사람이 할 일을 맨 위에
 짧게 모아 적고, 목록 주소가 바뀐 사이트는 새 주소를 적는다. 셀렉터 JSON 은 본문에 옮기지 않고
 `<id>.json` 이라고만 적는다.
-
-`.self-heal/fixed.json` 에 **코드를 고쳐** 통과한 workflow id 만 숫자 배열로 적는다. 없으면 `[]`.

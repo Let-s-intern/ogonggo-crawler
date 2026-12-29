@@ -26,6 +26,7 @@ from __future__ import annotations
 import logging
 import re
 import sqlite3
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -34,8 +35,10 @@ from app import db
 from app.api import crawlers
 from app.config import get_settings
 from app.crawler.failures import SUCCESS
+from app.crawler.playwright import open_source
 from app.crawler.runner import consecutive_failures
 from app.notify import work_report
+from app.selector.cleaner import clean_html
 
 logger = logging.getLogger(__name__)
 
@@ -192,6 +195,20 @@ def _last_repair(conn: sqlite3.Connection, crawler_id: int) -> dict[str, str] | 
         (crawler_id,),
     ).fetchone()
     return None if row is None else dict(row)
+
+
+async def save_page(url: str, render_mode: str, folder: Path, name: str) -> list[Path]:
+    """페이지 하나를 받아 원본과 정제본을 파일로 남긴다. 에이전트가 셀렉터를 고를 때 읽는다.
+
+    정제본은 셀렉터를 만드는 AI 가 보는 것과 같다. 목록이 스크립트 안의 JSON 이면 정제본에는 없고
+    원본에만 있다.
+    """
+    async with open_source(render_mode, crawlers.get_crawl_fetcher()) as source:
+        html = (await source.fetch(url)).text
+    raw, cleaned = folder / f"{name}.raw.html", folder / f"{name}.html"
+    raw.write_text(html, encoding="utf-8")
+    cleaned.write_text(clean_html(html).html, encoding="utf-8")
+    return [cleaned, raw]
 
 
 async def reproduce(
