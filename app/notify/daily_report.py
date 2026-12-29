@@ -25,7 +25,7 @@ import httpx
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
-from app import db
+from app import db, self_heal
 from app.api.review_filter import (
     VIEW_CHECK,
     VIEW_TODAY,
@@ -231,8 +231,12 @@ def round_finished_today(conn: sqlite3.Connection) -> bool:
 
 
 async def finish_round(conn: sqlite3.Connection, *, sleep: SleepFn = asyncio.sleep) -> None:
-    """매일 수집 한 바퀴의 끝. 수집 결과를 보내고 남은 분류를 마친 뒤 분류·전송 결과를 보낸다."""
+    """매일 수집 한 바퀴의 끝. 수집 결과를 보내고 남은 분류를 마친 뒤 분류·전송 결과를 보낸다.
+
+    자가 복구는 분류를 기다리지 않고 먼저 부른다. 서버가 켜져 있는 동안 실패 목록을 받아 가야 한다.
+    """
     await work_report.report("공고 수집", crawl_lines(crawl_day(conn)))
+    await self_heal.trigger(conn)
     note = await _drain(conn, sleep=sleep)
     await work_report.report("공고 분류·전송", classify_lines(conn, note))
     _mark_finished(conn)
