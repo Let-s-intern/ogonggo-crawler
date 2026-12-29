@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import sqlite3
+import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -200,3 +203,68 @@ async def test_trigger_reports_a_failed_call_without_the_token(
     assert len(reports) == 1
     assert "부르지 못했다" in reports[0]
     assert "gh-secret" not in reports[0]
+
+
+def test_cli_page_saves_the_list_page_next_to_the_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(crawlers, "get_crawl_fetcher", stub_fetcher)
+    report = tmp_path / "report.json"
+    report.write_text(json.dumps([{"workflow_id": 7, "list_url": LIST_URL}]), encoding="utf-8")
+
+    assert cli.main(["failures", "page", "--report", str(report), "--workflow-id", "7"]) == 0
+    assert "<" in (tmp_path / "page-7-list.html").read_text(encoding="utf-8")
+    assert (tmp_path / "page-7-list.raw.html").exists()
+    assert "page-7-list.html" in capsys.readouterr().out
+
+
+FAKE_AGENT = """#!/bin/bash
+# 1 은 고치고 끝낸다. 2 는 고치다가 예산이 끝난다. 3 은 설정만 제안한다
+case "$2" in
+  *"id 1 하나"*) echo fixed > app/a.py; echo new > app/new.py
+             echo "원인 하나" > .self-heal/result-1.md ;;
+  *"id 2 하나"*) echo half > app/a.py; echo half > app/half.py; echo "짐작" > .self-heal/result-2.md
+             echo '{"subtype":"error_max_budget_usd"}'; exit 1 ;;
+  *"id 3 하나"*) echo "주소를 바꾼다" > .self-heal/result-3.md ;;
+esac
+echo '{"subtype":"success","num_turns":1}'
+"""
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="jq 가 없다")
+def test_agent_runner_keeps_finished_sites_and_drops_half_done_code(tmp_path: Path) -> None:
+    root = Path(__file__).parent.parent
+    repo, tools = tmp_path / "repo", tmp_path / "bin"
+    for folder in (repo / "app", repo / "tests", repo / ".self-heal", tools):
+        folder.mkdir(parents=True)
+    shutil.copytree(root / ".github/self-heal", repo / ".github/self-heal")
+    (repo / "app/a.py").write_text("old\n")
+    (repo / "tests/t.py").write_text("t\n")
+    (repo / ".self-heal/report.json").write_text(
+        json.dumps([{"workflow_id": number, "name": f"곳{number}"} for number in (1, 2, 3)])
+    )
+    for name, body in (("claude", FAKE_AGENT), ("timeout", '#!/bin/bash\nshift\nexec "$@"\n')):
+        (tools / name).write_text(body)
+        (tools / name).chmod(0o755)
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t.test"]
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "app", "tests", ".github"], cwd=repo, check=True)
+    subprocess.run([*git, "commit", "-qm", "x"], cwd=repo, check=True)
+
+    ran = subprocess.run(
+        ["bash", ".github/self-heal/run.sh"],
+        cwd=repo,
+        env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "MAX_USD": "1"},
+        capture_output=True,
+        text=True,
+    )
+
+    assert ran.returncode == 0, ran.stderr
+    assert (repo / "app/a.py").read_text() == "fixed\n"
+    assert (repo / "app/new.py").exists()
+    assert not (repo / "app/half.py").exists()
+    assert json.loads((repo / ".self-heal/fixed.json").read_text()) == [1]
+    result = (repo / ".self-heal/result.md").read_text()
+    assert "원인 하나" in result
+    assert "짐작" in result and "끝까지 돌지 못했다" in result
+    assert "주소를 바꾼다" in result

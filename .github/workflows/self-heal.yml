@@ -16,7 +16,7 @@
 #               DAILY_REPORT_SLACK_WEBHOOK (없으면 슬랙으로 알리지 못한다)
 # 서버 .env     SELF_HEAL_GITHUB_TOKEN. 시크릿 EC2_ENV 에 넣는다
 # 레포 변수     SELF_HEAL_ENABLED=true 여야 서버가 부른 실행이 돈다. 수동 실행은 언제나 돈다. SELF_HEAL_MAX_SITES(기본 3),
-#               SELF_HEAL_MODEL(기본 deepseek-flash), SELF_HEAL_MAX_USD(기본 5),
+#               SELF_HEAL_MODEL(기본 deepseek-flash), SELF_HEAL_MAX_USD(사이트마다, 기본 5),
 #               CRAWL_USER_AGENT(서버와 같게)
 # 비용 상한     SELF_HEAL_MAX_USD 는 Claude Code 가 어림한 값이라 DeepSeek 청구액과 다를 수 있다.
 #               확실한 상한은 이 키의 충전 잔액과 잡의 timeout-minutes 다
@@ -94,7 +94,7 @@ jobs:
     needs: collect
     if: needs.collect.outputs.count > 0
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     permissions:
       contents: read
     outputs:
@@ -131,24 +131,19 @@ jobs:
           CLAUDE_CODE_SUBAGENT_MODEL: deepseek-flash
           MAX_USD: ${{ vars.SELF_HEAL_MAX_USD || '5' }}
         run: |
-          claude -p "$(cat .github/self-heal/prompt.md)" \
-            --max-budget-usd "$MAX_USD" \
-            --allowedTools "Read" "Grep" "Glob" "Edit" "Write" \
-              "Bash(python -m app.cli failures try:*)" \
-              "Bash(python -m pytest:*)" "Bash(python -m ruff:*)"
+          bash .github/self-heal/run.sh
 
-      # 에이전트가 예산을 다 쓰고 멈춰도 그때까지의 것은 남긴다
+      # 한 곳도 끝내지 못했어도 그때까지 적은 결과는 남긴다
       - name: 패치 만들기
         id: patch
         if: always()
         run: |
           set -euo pipefail
           mkdir -p out
-          git add -A -- app tests
           git diff --cached --binary > out/fix.patch
           cp .self-heal/result.md .self-heal/fixed.json out/ 2>/dev/null || true
           # 설정 제안(<workflow id>.json). 운영자가 화면에 옮겨 넣는다
-          cp .self-heal/[0-9]*.json out/ 2>/dev/null || true
+          cp .self-heal/[0-9]*.json .self-heal/result-*.md .self-heal/run-*.json out/ 2>/dev/null || true
           [ -s out/fix.patch ] && changed=true || changed=false
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
           [ -f out/result.md ] && cat out/result.md >> "$GITHUB_STEP_SUMMARY" || true
