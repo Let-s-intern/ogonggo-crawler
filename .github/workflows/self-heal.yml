@@ -1,30 +1,35 @@
 # 멈춘 수집을 코딩 에이전트가 고쳐 PR 로 올린다. 머지는 사람이 한다 — main 에 들어가면 곧 배포다.
 #
-# 잡을 넷으로 가른 것은 권한 때문이다. 에이전트가 쓴 코드는 믿지 않는다.
+# 매일 수집이 끝나면 서버가 부른다 (`app/self_heal.py` 의 `trigger`). GitHub 예약은 몇 시간씩 밀려
+# 서버가 꺼진 뒤에 돌았다. 서버는 한국 시간 08~14시에만 켜져 있으니 수동 실행도 그때 한다.
+#
+# 잡을 다섯으로 가른 것은 권한 때문이다. 에이전트가 쓴 코드는 믿지 않는다.
 #   collect  서버에 SSH 로 들어가 실패 목록만 받는다. EC2 키는 이 잡에만 있다
 #   fix      에이전트가 고친다. 모델 API 키만 있고 저장소에는 쓰지 못한다
 #   verify   고친 코드를 비밀 값 없이 돌려 검사한다
 #   pr       패치를 적용해 PR 을 연다. 저장소에 쓸 수 있는 대신 코드를 실행하지 않는다
+#   notify   PR 이 나오지 않은 결과(설정 제안, 실패)를 슬랙으로 알린다. 코드를 실행하지 않는다
 #
 # 에이전트는 Claude Code 이고 모델은 DeepSeek 의 Anthropic 호환 주소로 부른다.
 #
 # 레포 시크릿   DEEPSEEK_API_KEY (새로 필요), EC2_HOST, EC2_USER, EC2_KEY (배포와 같다),
-#               DAILY_REPORT_SLACK_WEBHOOK (있으면 알린다)
-# 레포 변수     SELF_HEAL_ENABLED=true 여야 예약 실행이 돈다. SELF_HEAL_MAX_SITES(기본 3),
+#               DAILY_REPORT_SLACK_WEBHOOK (없으면 슬랙으로 알리지 못한다)
+# 서버 .env     SELF_HEAL_GITHUB_TOKEN. 시크릿 EC2_ENV 에 넣는다
+# 레포 변수     SELF_HEAL_ENABLED=true 여야 서버가 부른 실행이 돈다. 수동 실행은 언제나 돈다. SELF_HEAL_MAX_SITES(기본 3),
 #               SELF_HEAL_MODEL(기본 deepseek-flash), SELF_HEAL_MAX_USD(기본 5),
 #               CRAWL_USER_AGENT(서버와 같게)
 # 비용 상한     SELF_HEAL_MAX_USD 는 Claude Code 가 어림한 값이라 DeepSeek 청구액과 다를 수 있다.
 #               확실한 상한은 이 키의 충전 잔액과 잡의 timeout-minutes 다
 # 레포 설정     Actions > General > "Allow GitHub Actions to create and approve pull requests"
-#
-# 서버는 한국 시간 08~14시에만 켜져 있다. 예약은 13:05(04:05 UTC)이다 — 평일 01~04시 UTC 는
-# DeepSeek 요금이 두 배다.
 name: self-heal
 
 on:
-  schedule:
-    - cron: "5 4 * * *"
   workflow_dispatch:
+    inputs:
+      source:
+        description: "서버가 부를 때 server 를 넣는다. 손으로 돌릴 때는 그대로 둔다"
+        required: false
+        default: manual
 
 concurrency:
   group: self-heal
@@ -37,7 +42,7 @@ env:
 
 jobs:
   collect:
-    if: github.event_name == 'workflow_dispatch' || vars.SELF_HEAL_ENABLED == 'true'
+    if: inputs.source != 'server' || vars.SELF_HEAL_ENABLED == 'true'
     runs-on: ubuntu-latest
     permissions:
       pull-requests: read
@@ -142,6 +147,8 @@ jobs:
           git add -A -- app tests
           git diff --cached --binary > out/fix.patch
           cp .self-heal/result.md .self-heal/fixed.json out/ 2>/dev/null || true
+          # 설정 제안(<workflow id>.json). 운영자가 화면에 옮겨 넣는다
+          cp .self-heal/[0-9]*.json out/ 2>/dev/null || true
           [ -s out/fix.patch ] && changed=true || changed=false
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
           [ -f out/result.md ] && cat out/result.md >> "$GITHUB_STEP_SUMMARY" || true
@@ -251,3 +258,54 @@ jobs:
             curl -fsS -X POST -H 'Content-Type: application/json' \
               --data "$(jq -n --arg text "자가 복구 PR 이 올라왔다: $url" '{text: $text}')" "$SLACK"
           fi
+
+  # 설정만 바꾸면 되는 고침은 코드가 그대로라 PR 이 나오지 않는다. 도중에 실패한 날도 마찬가지다.
+  # 둘 다 조용히 지나가지 않게 알린다
+  notify:
+    needs: [collect, fix, verify, pr]
+    if: >-
+      always() && needs.pr.result != 'success' &&
+      (needs.collect.result == 'failure' || needs.fix.result == 'success' || needs.fix.result == 'failure')
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@v4
+        if: needs.fix.result != 'skipped'
+        continue-on-error: true
+        with:
+          name: fix
+          path: ${{ runner.temp }}/fix
+
+      - name: 슬랙으로 알리기
+        env:
+          SLACK: ${{ secrets.DAILY_REPORT_SLACK_WEBHOOK }}
+          COLLECT: ${{ needs.collect.result }}
+          FIX: ${{ needs.fix.result }}
+          VERIFY: ${{ needs.verify.result }}
+          PR: ${{ needs.pr.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ "$COLLECT" = failure ]; then
+            title="자가 복구 실패: 서버에서 실패 목록을 받지 못했다"
+          elif [ "$PR" = failure ]; then
+            title="자가 복구: 고쳤지만 PR 을 올리지 못했다"
+          elif [ "$VERIFY" = failure ]; then
+            title="자가 복구: 고친 코드가 검사를 통과하지 못해 PR 을 올리지 않았다"
+          elif [ "$FIX" = failure ]; then
+            title="자가 복구 실패: 에이전트가 끝까지 돌지 못했다"
+          else
+            title="자가 복구: 코드는 고치지 않았다. 설정 제안이 있는지 확인이 필요하다"
+          fi
+          result="$RUNNER_TEMP/fix/result.md"
+          [ -f "$result" ] || { result=empty.md; : > "$result"; }
+          # 결과 글에는 남의 사이트에서 온 말이 섞인다. 슬랙 멘션이나 링크로 읽히지 않게 바꾼다
+          jq -n --arg title "$title" --arg url "$RUN_URL" --rawfile body "$result" \
+            '($body[:3000] | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")) as $safe
+             | {text: ([$title, $safe, "전체 결과와 설정 파일: \($url)"] | map(select(. != "")) | join("\n\n"))}' \
+            > message.json
+          if [ -z "$SLACK" ]; then
+            echo "::warning::DAILY_REPORT_SLACK_WEBHOOK 이 없어 슬랙으로 알리지 못했다: $title"
+            exit 0
+          fi
+          curl -fsS -X POST -H 'Content-Type: application/json' --data @message.json "$SLACK"

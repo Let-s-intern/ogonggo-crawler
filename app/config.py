@@ -181,6 +181,10 @@ class Settings(BaseSettings):
     # 보내는 시각 `HH:MM`. 표시 시간대 기준이다
     daily_report_time: str = Field(default="13:30", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
 
+    # 매일 수집이 끝나면 자가 복구 워크플로를 부르는 GitHub 토큰. 이 저장소의 Actions 쓰기 권한만
+    # 있으면 된다. 비어 있으면 부르지 않는다 (`app/self_heal.py` 의 `trigger`)
+    self_heal_github_token: str = ""
+
     # 실행
     # 동시 실행 상한의 초기값. 한 번 app_settings 에 들어간 뒤로는 DB 값이 이긴다
     # (`app/settings.py`). 초기값으로 들어갈 값이라 여기서 범위를 지킨다

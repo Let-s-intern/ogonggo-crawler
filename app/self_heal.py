@@ -4,6 +4,9 @@
 넘겨 왔다. 여기가 그 목록을 만들고(`report`), 에이전트가 고친 것이 실제로 도는지 확인하는
 길(`reproduce`)이다. 부르는 쪽은 `.github/workflows/self-heal.yml` 이다.
 
+그 워크플로는 매일 수집이 끝나면 서버가 부른다(`trigger`). GitHub 예약으로 돌리면 몇 시간씩 밀려
+서버가 꺼진 뒤에 돌았다 (2026-12, 13:05 예약이 18:54~21:53 에 실행).
+
 **HTTP 로 내보내지 않는다.** 운영 서버는 평문 HTTP 라 토큰을 실으면 그대로 보인다. 워크플로가
 SSH 로 들어가 CLI(`app/cli.py`)를 부른다.
 
@@ -20,14 +23,21 @@ SSH 로 들어가 CLI(`app/cli.py`)를 부른다.
 
 from __future__ import annotations
 
+import logging
 import re
 import sqlite3
 from typing import Any
 
+import httpx
+
 from app import db
 from app.api import crawlers
+from app.config import get_settings
 from app.crawler.failures import SUCCESS
 from app.crawler.runner import consecutive_failures
+from app.notify import work_report
+
+logger = logging.getLogger(__name__)
 
 AGENT = "agent"
 RETRY = "retry"
@@ -39,6 +49,12 @@ AGENT_STREAK = 2
 GONE_STREAK = 3
 STREAK_LOOKBACK = 30
 SAMPLE_LIMIT = 3
+
+DISPATCH_URL = (
+    "https://api.github.com/repos/Let-s-intern/ogonggo-crawler"
+    "/actions/workflows/self-heal.yml/dispatches"
+)
+DISPATCH_TIMEOUT_SECONDS = 15.0
 
 _BLOCKED = re.compile(r"봇 확인|robots\.txt|(?<![\w/.=-])(?:401|403|429)(?![\w/.-])")
 
@@ -108,6 +124,48 @@ def report(conn: sqlite3.Connection) -> list[dict[str, Any]]:
         )
         items.append(item)
     return sorted(items, key=lambda item: (-item["streak"], item["workflow_id"]))
+
+
+async def trigger(
+    conn: sqlite3.Connection, *, transport: httpx.AsyncBaseTransport | None = None
+) -> bool:
+    """에이전트가 고칠 사이트가 있으면 자가 복구 워크플로를 부른다. 불렀으면 True.
+
+    예외를 올리지 않는다 — 부르는 자리가 매일 수집의 끝이라 뒤에 남은 분류를 막으면 안 된다.
+    못 부르면 슬랙으로 알린다. 토큰이 만료된 채 조용히 멈추지 않게 하기 위해서다.
+    """
+    try:
+        token = get_settings().self_heal_github_token.strip()
+        if not token:
+            logger.info("자가 복구: SELF_HEAL_GITHUB_TOKEN 이 비어 있어 부르지 않는다")
+            return False
+        targets = sum(item["bucket"] == AGENT for item in report(conn))
+        if not targets:
+            logger.info("자가 복구: 에이전트에게 넘길 사이트가 없다")
+            return False
+        async with httpx.AsyncClient(
+            timeout=DISPATCH_TIMEOUT_SECONDS, transport=transport
+        ) as client:
+            response = await client.post(
+                DISPATCH_URL,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/vnd.github+json",
+                },
+                json={"ref": "main", "inputs": {"source": "server"}},
+            )
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        reason = f"GitHub 이 {exc.response.status_code} 로 거절했다"
+    except Exception as exc:
+        # 예외 문구에 토큰이 섞일 수 있어 종류만 남긴다
+        reason = f"{type(exc).__name__}"
+    else:
+        logger.info("자가 복구: 워크플로를 불렀다. 대상 %d곳", targets)
+        return True
+    logger.warning("자가 복구를 부르지 못했다: %s", reason)
+    await work_report.report("자가 복구 호출", [f"부르지 못했다: {reason}"], ok=False)
+    return False
 
 
 def _samples(conn: sqlite3.Connection, run_id: int) -> list[dict[str, str]]:

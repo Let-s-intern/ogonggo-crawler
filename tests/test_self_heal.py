@@ -6,7 +6,9 @@ import json
 import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from app import cli, db, self_heal
@@ -130,3 +132,71 @@ async def test_reproduce_runs_the_saved_selectors_in_an_empty_database(
         item, str(tmp_path / "try2.db"), selectors_json=broken
     )
     assert not passed, detail
+
+
+@pytest.fixture
+def reports(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """토큰을 채우고 슬랙으로 나갈 글을 모은다."""
+    monkeypatch.setattr(
+        self_heal, "get_settings", lambda: SimpleNamespace(self_heal_github_token="gh-secret")
+    )
+    sent: list[str] = []
+
+    async def report(name: str, lines: list[str], *, ok: bool = True) -> None:
+        sent.append(" ".join([name, *lines]))
+
+    monkeypatch.setattr(self_heal.work_report, "report", report)
+    return sent
+
+
+async def test_trigger_dispatches_when_a_site_needs_the_agent(
+    conn: sqlite3.Connection, reports: list[str]
+) -> None:
+    add_site(conn, "broken", MISS, MISS)
+    seen: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(204)
+
+    assert await self_heal.trigger(conn, transport=httpx.MockTransport(handle))
+    assert str(seen[0].url) == self_heal.DISPATCH_URL
+    assert seen[0].headers["authorization"] == "Bearer gh-secret"
+    # 이 값이 있어야 워크플로가 SELF_HEAL_ENABLED 스위치를 본다
+    assert json.loads(seen[0].content) == {"ref": "main", "inputs": {"source": "server"}}
+    assert reports == []
+
+
+async def test_trigger_stays_quiet_without_targets_or_token(
+    conn: sqlite3.Connection, reports: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("부르면 안 된다")
+
+    transport = httpx.MockTransport(handle)
+    add_site(conn, "once", MISS)
+    assert not await self_heal.trigger(conn, transport=transport)
+
+    add_site(conn, "broken", MISS, MISS)
+    monkeypatch.setattr(
+        self_heal, "get_settings", lambda: SimpleNamespace(self_heal_github_token="")
+    )
+    assert not await self_heal.trigger(conn, transport=transport)
+    assert reports == []
+
+
+@pytest.mark.parametrize("status", [401, None])
+async def test_trigger_reports_a_failed_call_without_the_token(
+    conn: sqlite3.Connection, reports: list[str], status: int | None
+) -> None:
+    add_site(conn, "broken", MISS, MISS)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if status is None:
+            raise httpx.ConnectError("gh-secret")
+        return httpx.Response(status)
+
+    assert not await self_heal.trigger(conn, transport=httpx.MockTransport(handle))
+    assert len(reports) == 1
+    assert "부르지 못했다" in reports[0]
+    assert "gh-secret" not in reports[0]

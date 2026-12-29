@@ -153,13 +153,22 @@ def test_실패_사이트는_열_곳까지_적고_나머지는_센다() -> None:
 
 
 async def test_한_바퀴_끝에_두_통을_차례로_보내고_끝났다고_적는다(
-    conn: sqlite3.Connection, sent: list[str]
+    conn: sqlite3.Connection, sent: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     add_run(conn, 1, "success", new=2)
+    healed: list[int] = []
+
+    async def trigger(_: sqlite3.Connection) -> bool:
+        healed.append(len(sent))
+        return True
+
+    monkeypatch.setattr(daily_report.self_heal, "trigger", trigger)
 
     assert not daily_report.round_finished_today(conn)
     await daily_report.finish_round(conn)
 
+    # 자가 복구는 수집 보고 뒤, 분류를 기다리기 전에 부른다
+    assert healed == [1]
     assert len(sent) == 2
     assert "공고 수집 완료" in sent[0]
     assert "새 공고 2건" in sent[0]
