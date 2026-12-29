@@ -55,11 +55,12 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from app.config import Settings, get_settings
-from app.crawler.fetcher import PageSource, get_fetcher
+from app.crawler.fetcher import FetchError, PageSource, ResponseStatusError, get_fetcher
+from app.crawler.parser import CrawlDataError, parse_list
 from app.llm.base import LlmCallError, Provider
 from app.llm.log import SELECTOR_REPAIR
 from app.llm.providers import for_feature
@@ -155,6 +156,12 @@ MAX_HINT_CHARS = 800
 # 프롬프트 전체의 상한. 정제 HTML 두 벌에 지시문과 힌트를 더한 값이고, 위의 두 상한이
 # 지켜지는 한 프롬프트가 이 값을 넘지 않는다
 MAX_PROMPT_CHARS = 2 * DEFAULT_MAX_CHARS + 8_000
+
+# 예시 공고가 내려갔다는 응답. 이것만 살아 있는 공고로 갈아탄다 — 403·429 는 막힌 것이라 다른
+# 공고를 두드리지 않는다
+_GONE_STATUSES = (404, 410)
+# 살아 있는 공고를 찾아 열어 볼 수. 목록에 막 내려간 공고가 섞여 있을 수 있다
+_LIVE_TRIES = 3
 
 # 지금 이 HTML 에서는 맞지만 다음 배포에 깨지는 모양. 고쳐진 셀렉터에 이것이 남으면 결과에
 # 적는다 — 고쳤다고만 적고 넘기면 다음 실패 때 같은 자리를 처음부터 다시 뒤진다
@@ -253,21 +260,100 @@ async def repair_for_urls(
     HTML 은 어디에도 보관하지 않으므로(`.claude/rules/data-safety.md`) 고칠 때 다시 가져온다.
     가져오는 것은 공용 fetch 클라이언트이거나 렌더러다 — 어느 쪽인지는 `crawlers.render_mode`
     를 읽는 호출부가 정한다 (`.claude/rules/crawling.md`).
+
+    **예시 공고가 내려갔으면 목록부터 고친다.** 목록이 깨진 사이트는 새 공고를 못 모으므로 가진
+    상세 주소가 전부 옛 공고다. 전에는 그 주소가 404 면 여기서 끝나, 한 번 깨진 사이트가 영영
+    못 돌아왔다 (2026-12-29 실측: BGF로지스·메이크스타·코드잇이 30회 넘게 실패).
     """
     resolved_source = source or get_fetcher()
     list_html = (await resolved_source.fetch(list_url)).text
-    detail_html = ""
-    if detail_url.strip():
+
+    async def run(current: SelectorSet, url: str, detail_html: str) -> RepairOutcome:
+        return await repair_from_html(
+            list_html,
+            detail_html,
+            current,
+            list_url=list_url,
+            detail_url=url,
+            settings=settings,
+            client=client,
+            hint=hint,
+        )
+
+    if not detail_url.strip():
+        return await run(selectors, "", "")
+    try:
         detail_html = (await resolved_source.fetch(detail_url)).text
-    return await repair_from_html(
-        list_html,
-        detail_html,
-        selectors,
-        list_url=list_url,
-        detail_url=detail_url,
-        settings=settings,
-        client=client,
-        hint=hint,
+    except ResponseStatusError as exc:
+        if exc.status_code not in _GONE_STATUSES:
+            raise
+        logger.info("예시 공고가 내려가 목록에서 다시 찾는다 url=%s", detail_url)
+    else:
+        return await run(selectors, detail_url, detail_html)
+
+    if not repair_targets(verify_selectors(selectors, list_html, ""), has_detail_html=False):
+        # 목록은 멀쩡하다. 지금 셀렉터로 살아 있는 공고를 찾아 상세만 고친다
+        live_url, live_html = await _live_detail(resolved_source, list_html, selectors, list_url)
+        return await run(selectors, live_url, live_html)
+
+    first = await run(selectors, "", "")
+    if first.after.list_missing:
+        return first
+    live_url, live_html = await _live_detail(resolved_source, list_html, first.selectors, list_url)
+    if not live_html:
+        return replace(
+            first, notes=[*first.notes, "예시 공고가 내려갔고 살아 있는 공고도 열지 못했다"]
+        )
+    try:
+        second = await run(first.selectors, live_url, live_html)
+    except SelectorRepairError as exc:
+        # `nothing_to_repair` 면 상세 셀렉터는 그대로 맞는다. 그 밖의 실패여도 고친 목록은 남긴다
+        return replace(first, notes=[*first.notes, f"상세는 고치지 않았다: {exc}"])
+    except SelectorGenerationError as exc:
+        return replace(first, notes=[*first.notes, f"상세를 고치지 못했다: {exc}"])
+    return _merge(first, second, before=verify_selectors(selectors, list_html, live_html))
+
+
+async def _live_detail(
+    source: PageSource, list_html: str, selectors: SelectorSet, list_url: str
+) -> tuple[str, str]:
+    """목록에서 지금 열리는 공고 하나를 찾는다. 없으면 빈 값 둘이다."""
+    try:
+        items = parse_list(list_html, selectors.list, list_url).items
+    except CrawlDataError:
+        return "", ""
+    links = [item.link for item in items if not item.detail_absent and item.link != list_url]
+    for link in list(dict.fromkeys(links))[:_LIVE_TRIES]:
+        try:
+            html = (await source.fetch(link)).text
+        except FetchError as exc:
+            logger.info("살아 있는 공고를 찾는 중 열지 못했다 url=%s: %s", link, exc)
+            continue
+        if html.strip():
+            return link, html
+    return "", ""
+
+
+def _merge(
+    first: RepairOutcome, second: RepairOutcome, *, before: VerificationReport
+) -> RepairOutcome:
+    """목록을 고친 결과에 상세를 고친 결과를 잇는다. 부르는 쪽에는 한 번의 고치기로 보인다."""
+    changes = {change.name: change for change in first.changes}
+    for change in second.changes:
+        earlier = changes.get(change.name)
+        changes[change.name] = replace(change, before=earlier.before) if earlier else change
+    failed = list(dict.fromkeys([*first.failed_targets, *second.failed_targets]))
+    remaining = set(repair_targets(second.after, has_detail_html=True))
+    return replace(
+        second,
+        before=before,
+        attempts=first.attempts + second.attempts,
+        targets=list(dict.fromkeys([*first.targets, *second.targets])),
+        changes=list(changes.values()),
+        unresolved=[name for name in dict.fromkeys([*failed, *changes]) if name in remaining],
+        failed_targets=failed,
+        notes=[*first.notes, *second.notes],
+        earlier_usages=(*first.earlier_usages, first.usage),
     )
 
 

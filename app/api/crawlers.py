@@ -726,7 +726,7 @@ def get_repairer(
             return replace(outcome, notes=[*outcome.notes, "렌더한 HTML 에서도 목록을 찾지 못했다"])
         return replace(
             rendered,
-            earlier_usages=(*outcome.earlier_usages, outcome.usage),
+            earlier_usages=(*outcome.earlier_usages, outcome.usage, *rendered.earlier_usages),
             render_mode=PLAYWRIGHT,
             notes=[
                 *rendered.notes,

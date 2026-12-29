@@ -19,8 +19,10 @@ from typing import Any
 import pytest
 
 from app.config import Settings
+from app.crawler.fetcher import BotChallengeError, FetchResult, ResponseStatusError
 from app.selector.repair import (
     SelectorRepairError,
+    repair_for_urls,
     repair_from_html,
     repair_targets,
 )
@@ -285,3 +287,101 @@ async def test_usage_and_model_are_logged(caplog: pytest.LogCaptureFixture) -> N
     assert "input_tokens=4321" in logged
     assert "output_tokens=120" in logged
     assert "latency_ms=" in logged
+
+
+# 예시 공고가 내려갔을 때 --------------------------------------------------------
+
+OLD_URL = f"{LIST_URL}/view/1"
+
+
+class Site:
+    """목록과 살아 있는 공고만 여는 사이트. 그 밖의 주소는 404 다."""
+
+    def __init__(self, *live: str, error: ResponseStatusError | None = None) -> None:
+        self.live = live
+        self.error = error
+        self.fetched: list[str] = []
+
+    async def fetch(self, url: str) -> FetchResult:
+        self.fetched.append(url)
+        if url == LIST_URL:
+            return FetchResult(url=url, status_code=200, text=LIST_HTML)
+        if url in self.live:
+            return FetchResult(url=url, status_code=200, text=DETAIL_HTML)
+        raise self.error or ResponseStatusError(f"응답 404: {url}", 404)
+
+
+async def repair_site(site: Site, client: FakeClient, selectors: dict[str, Any]) -> Any:
+    return await repair_for_urls(
+        LIST_URL,
+        OLD_URL,
+        validate_selectors(selectors),
+        source=site,
+        settings=settings_with_key(),
+        client=client,
+    )
+
+
+def with_broken_detail() -> dict[str, Any]:
+    broken: dict[str, Any] = json.loads(json.dumps(BROKEN))
+    broken["detail"]["title"] = "h1.gone"
+    return broken
+
+
+async def test_내려간_예시_공고_때문에_목록_고치기가_멈추지_않는다() -> None:
+    site, client = Site(DETAIL_URL), FakeClient(response())
+
+    outcome = await repair_site(site, client, BROKEN)
+
+    assert outcome.ok
+    assert outcome.selectors.list.item == "ul.job-card-list > li.job-card"
+    assert site.fetched == [LIST_URL, OLD_URL, DETAIL_URL]
+    # 상세 셀렉터는 살아 있는 공고에서 그대로 맞아 AI 를 한 번 더 부르지 않는다
+    assert len(client.calls) == 1
+
+
+async def test_상세도_깨졌으면_고친_목록의_공고로_이어서_고친다() -> None:
+    site = Site(f"{LIST_URL}/view/2002")
+    client = FakeClient(
+        response(detail={"title": "h1.gone"}), response(detail={"title": "h2.view-title"})
+    )
+
+    outcome = await repair_site(site, client, with_broken_detail())
+
+    assert outcome.ok
+    changed = {change.name: (change.before, change.after) for change in outcome.changes}
+    assert changed["list.item"] == ("ul.family-group li", "ul.job-card-list > li.job-card")
+    assert changed["detail.title"] == ("h1.gone", "h2.view-title")
+    assert "detail.title" in outcome.before.failed
+    # 두 번 부른 비용이 모두 남는다
+    assert len(outcome.earlier_usages) == 1
+    # 첫 공고는 막 내려갔다. 다음 공고로 넘어간다
+    assert site.fetched[-2:] == [DETAIL_URL, f"{LIST_URL}/view/2002"]
+
+
+async def test_목록이_멀쩡하면_상세만_고친다() -> None:
+    good_list = with_broken_detail()
+    good_list["list"]["item"] = "ul.job-card-list > li.job-card"
+    client = FakeClient(response(detail={"title": "h2.view-title"}))
+
+    outcome = await repair_site(Site(DETAIL_URL), client, good_list)
+
+    assert outcome.ok
+    assert [change.name for change in outcome.changes] == ["detail.title"]
+    assert len(client.calls) == 1
+
+
+async def test_살아_있는_공고가_없으면_목록만_고치고_그렇다고_적는다() -> None:
+    outcome = await repair_site(Site(), FakeClient(response()), BROKEN)
+
+    assert outcome.selectors.list.item == "ul.job-card-list > li.job-card"
+    assert any("살아 있는 공고" in note for note in outcome.notes)
+
+
+async def test_막힌_사이트는_다른_공고를_두드리지_않는다() -> None:
+    site = Site(DETAIL_URL, error=BotChallengeError("봇 확인에 막힘 429", 429))
+
+    with pytest.raises(BotChallengeError):
+        await repair_site(site, FakeClient(), BROKEN)
+
+    assert site.fetched == [LIST_URL, OLD_URL]
