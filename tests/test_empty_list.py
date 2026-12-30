@@ -40,6 +40,9 @@ SELECTORS = validate_selectors(
         # 그리팅 (한양증권, 2026-11-24)
         "채용 중인 공고 필터 일치하는 결과가 없습니다.",
         "등록된 게시물이 없습니다.",
+        # 그린웹서비스 (2026-12-30)
+        "진행중인 모집 소식이 없습니다",
+        "진행 중인 채용 정보가 없습니다",
         "There are currently no open positions.",
         "No open positions at the moment",
         "No jobs found",
