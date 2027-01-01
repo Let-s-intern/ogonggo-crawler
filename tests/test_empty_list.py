@@ -40,6 +40,9 @@ SELECTORS = validate_selectors(
         # 그리팅 (한양증권, 2026-11-24)
         "채용 중인 공고 필터 일치하는 결과가 없습니다.",
         "등록된 게시물이 없습니다.",
+        # 그린웹서비스 (2026-12-30)
+        "진행중인 모집 소식이 없습니다",
+        "진행 중인 채용 정보가 없습니다",
         "There are currently no open positions.",
         "No open positions at the moment",
         "No jobs found",
@@ -52,6 +55,19 @@ def test_빈_목록_문구를_알아본다(text: str) -> None:
 def test_공고가_있는_페이지는_빈_목록이_아니다() -> None:
     html = "<ul class='jobs'><li><a href='/1'>백엔드 개발자</a></li></ul><p>채용 문의는 메일로</p>"
     assert empty_notice(html) == ""
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "직무 경험이 없어도 지원 가능",
+        "모집 마감일이 없는 공고",
+        "공고 마감이 없는 상시채용",
+        "포지션 제한이 없습니다",
+    ],
+)
+def test_안내문의_없다는_말은_빈_목록이_아니다(text: str) -> None:
+    assert empty_notice(f"<html><body><main><p>{text}</p></main></body></html>") == ""
 
 
 def test_보이지_않는_문구는_보지_않는다() -> None:
