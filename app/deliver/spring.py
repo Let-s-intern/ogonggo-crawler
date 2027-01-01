@@ -31,6 +31,8 @@
   비어도 된다, 2026-12-27), 공고 내용이 절반 넘게 비었거나, 경력 공고에 최소
   연수는 있는데 경력 상한을 모르면 확인 필요로 간다 (`app/classify/gate.py`). 골라 보내기는 막지
   않는다
+- 제목이 인재 풀 등록·인재 추천 접수인 공고 (2027-01-01, LC-3799). 자동 전송과 `지금 보내기` 만
+  막는다. 골라 보내기는 사람이 고른 것이라 막지 않는다
 - 세 번 실패한 공고. 마지막 거절 사유는 전달 화면에 남는다
 - **임시로 직군·연차를 좁힌다** (2026-10-06 결정). 대상 직군이고 인턴~3년차 공고만 자동 전송·
   `지금 보내기` 로 보낸다 (`target_sql`). 대상 직군은 수집과 같은 설정으로, 공고 목록의 직군 칸에서
@@ -104,6 +106,7 @@ from app.classify.schema import VALUE_LABELS
 from app.config import Settings, get_settings
 from app.crawler import target_fields
 from app.crawler.seniority import SENIOR_SQL
+from app.crawler.talent_pool import TALENT_POOL_SQL
 from app.deliver import settings as store
 from app.deliver.source_html import clean_html, text_html
 
@@ -451,7 +454,11 @@ def target_sql(conn: sqlite3.Connection) -> str:
     된다. 따옴표만 겹쳐 둔다.
     """
     # 팀장·시니어급 공고는 보내지 않는다 (2026-12-28, `app/crawler/seniority.py`)
-    always = f"{TARGET_YEARS_SQL} AND {EXCLUDED_ROLES_SQL} AND NOT {SENIOR_SQL}"
+    # 인재 풀 등록·인재 추천 접수도 보내지 않는다 (2027-01-01, `app/crawler/talent_pool.py`)
+    always = (
+        f"{TARGET_YEARS_SQL} AND {EXCLUDED_ROLES_SQL}"
+        f" AND NOT {SENIOR_SQL} AND NOT {TALENT_POOL_SQL}"
+    )
     fields = target_fields.filtering_fields(conn)
     if not fields:
         return f"({always})"

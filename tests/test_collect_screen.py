@@ -16,6 +16,7 @@ import pytest
 from app import db
 from app.config import Settings
 from app.crawler import screen, target_fields
+from app.crawler.parser import DetailParseResult
 from app.crawler.parser import ListItem as Item
 from app.crawler.runner import _is_known, run_once
 from app.crawler.screen import BodyVerdict, Screener, ScreenError
@@ -149,6 +150,28 @@ async def test_팀장_시니어급_제목은_묻지_않고_거르며_AI_가_실�
     assert tuple(row) == (f"{LIST_URL}/1", "제목이 팀장·시니어급")
 
 
+async def test_상세_제목에서_인재_추천_접수로_드러나면_저장하지_않는다(
+    conn: sqlite3.Connection,
+) -> None:
+    class ReferralDetail(StubDetail):
+        async def collect(self, item: Item) -> DetailParseResult:
+            parsed = await super().collect(item)
+            parsed.fields["title"] = "사외 추천 안내"
+            return parsed
+
+    items = [Item(index=0, title="정규직 채용", link=f"{LIST_URL}/1", date="")]
+    fake = FakeScreener(conn, titles={}, bodies={})
+
+    await run_once(
+        conn, target(), collectors=collectors(ReferralDetail("본문"), items), screener=fake
+    )
+
+    assert fake.asked_bodies == []
+    assert stored_links(conn) == []
+    row = conn.execute("SELECT source_url, reason FROM screened_jobs").fetchone()
+    assert tuple(row) == (f"{LIST_URL}/1", "제목이 인재 풀 등록·인재 추천 접수")
+
+
 async def test_거른_공고는_다음_실행이_아는_공고로_본다(conn: sqlite3.Connection) -> None:
     first = FakeScreener(conn, titles={"[생산] 설비보전 엔지니어": screen.OUT}, bodies={})
     await run_once(conn, target(), collectors=collectors(StubDetail("본문"), ITEMS), screener=first)
@@ -249,6 +272,10 @@ def test_프롬프트는_최대_경력으로_대상을_가른다() -> None:
     # 팀장·시니어급도 거르되 잠재 고객을 뜻하는 lead 는 남긴다 (2026-12-28)
     assert "Team Lead" in prompt and "Lead Generation" in prompt
     assert "Team Lead" in screen.title_prompt((), ["백엔드"])
+    # 지인을 추천받는 글은 지원하는 공고가 아니다 (2027-01-01)
+    assert "추천인이 후보자 정보를 적어 내는 글" in prompt
+    assert "추천 보상금 안내가 덧붙은 글" in prompt
+    assert "인재 추천 접수" in screen.title_prompt((), ["백엔드"])
     assert "경력 2~10년" in screen.title_prompt((), ["백엔드 경력 2~10년"])
     assert "IT·개발:" in screen.title_prompt(("IT·개발",), ["백엔드"])
 
