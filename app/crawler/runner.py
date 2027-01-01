@@ -6,8 +6,8 @@
 흐름은 목록 파싱 → 신규 판정 → 신규 건만 상세 → `raw_jobs` append → 정규화다
 (`.claude/docs/architecture.md` 실행 흐름).
 
-마감이 지난 공고, 상시 인재 풀 등록(`app/crawler/talent_pool.py`), 이미 아는 공고는 상세를 열지 않고
-건너뛴다. 건너뛴 수는 `skipped_count` 로
+마감이 지난 공고, 인재 풀 등록·인재 추천 접수(`app/crawler/talent_pool.py`), 이미 아는 공고는
+상세를 열지 않고 건너뛴다. 건너뛴 수는 `skipped_count` 로
 따로 세고 `fail_count` 와 섞지 않는다 — 건너뜀은 정상이고 실패는 고칠 것이다.
 
 공고 목록에서 끈 직군의 공고도 건너뛴다. 목록 제목으로 한 번, 상세 본문으로 한 번
@@ -75,6 +75,7 @@ from app.crawler.screen import (
 )
 from app.crawler.seniority import REASON as SENIOR_REASON
 from app.crawler.seniority import is_senior_title
+from app.crawler.talent_pool import REASON as TALENT_POOL_REASON
 from app.crawler.talent_pool import is_talent_pool
 from app.normalize import loose_date
 from app.normalize.engine import NormalizeError, insert_normalized, load_rules
@@ -726,6 +727,12 @@ async def _collect(
 
     notes = tuple(detail.notes)
     if screener is not None:
+        if is_talent_pool(record["title"]):
+            # 목록 제목에는 없던 말이 상세 제목에 있다
+            record_screened(
+                conn, target.workflow_id, item.link, record["title"], BODY, TALENT_POOL_REASON
+            )
+            return ItemResult(source_url=item.link, state=SCREENED, fields=record, notes=notes)
         if is_senior_title(record["title"]):
             # 목록 제목에는 없던 직급이 상세 제목에 있다
             record_screened(

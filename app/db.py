@@ -16,7 +16,7 @@ from pathlib import Path
 
 from app import companies
 from app.config import get_settings
-from app.crawler import canonical, seniority
+from app.crawler import canonical, seniority, talent_pool
 from app.normalize import always_open, loose_date
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
@@ -57,6 +57,8 @@ def connect(database_path: str | Path | None = None) -> sqlite3.Connection:
     conn.create_function("loose_day", 1, _loose_day, deterministic=True)
     # 제목이 팀장·시니어급인지. 전송과 폐기가 본다 (`app/crawler/seniority.py`)
     conn.create_function("is_senior_title", 1, seniority.is_senior_title, deterministic=True)
+    # 제목이 인재 풀·인재 추천 접수인지. 전송이 본다 (`app/crawler/talent_pool.py`)
+    conn.create_function("is_talent_pool", 1, talent_pool.is_talent_pool, deterministic=True)
     # 원문이 상시 모집이라고 말하는지. 품질 검사가 마감일 없는 공고를 보낼지 정한다
     # (`app/normalize/always_open.py`)
     conn.create_function("says_always_open", 1, always_open.says, deterministic=True)
