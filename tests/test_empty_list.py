@@ -57,6 +57,19 @@ def test_공고가_있는_페이지는_빈_목록이_아니다() -> None:
     assert empty_notice(html) == ""
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "직무 경험이 없어도 지원 가능",
+        "모집 마감일이 없는 공고",
+        "공고 마감이 없는 상시채용",
+        "포지션 제한이 없습니다",
+    ],
+)
+def test_안내문의_없다는_말은_빈_목록이_아니다(text: str) -> None:
+    assert empty_notice(f"<html><body><main><p>{text}</p></main></body></html>") == ""
+
+
 def test_보이지_않는_문구는_보지_않는다() -> None:
     html = (
         "<body><div id='app'></div>"
